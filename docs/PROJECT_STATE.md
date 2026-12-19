@@ -30,6 +30,7 @@ Current day: 2
 - 2026-12-19 - Installed missing `requirements.txt` packages (`opencv-python`, `pyyaml`, `rich`, `pyserial`, `scipy`, `matplotlib`, `tqdm`, `ultralytics`), `pytest`, and editable `sova` (`--no-deps`) into `.venv`, keeping existing `torch 2.16.0+cpu` and `torchvision 0.29.2+cpu` - required for `sova doctor`, `pytest`, and Day 2 I/O.
 - 2026-12-19 - Ran `git init` inside `project_sova/` - previously `git` resolved to `C:\Users\GOD\.git`.
 - 2026-12-19 - Used `uint8`-safe synthetic pixel values (`(i * 25) % 256`) in recorder tests for NumPy 2.x compatibility.
+- 2026-12-19 - Updated `AGENTS.md` session-end rule to review/update `AGENTS.md`, `docs/PROJECT_STATE.md`, and `docs/INTERFACES.md` on every daily prompt; added Day 2 entry to `docs/INTERFACES.md` change log.
 
 ## Parameters changed from configs/default.yaml (value - evidence)
 

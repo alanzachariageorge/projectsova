@@ -117,3 +117,6 @@ Rules:
       heartbeat_hz: 10
       esp32_timeout_ms: 500
     pipeline: {queue_size: 2, drop_policy: oldest, target_fps: 15}
+
+## 6. Change log
+- 2026-12-19 (Day 2, tag `day02`): No changes to v1 enums, data types, UART protocol, or default config keys. Added `FrameSource` (`FileSource`, `CameraSource`, `StreamSource`), `Recorder` (`<name>.mp4` + `<name>.frames.jsonl`), `replay`, timing helpers, and HUD helpers; CLI `record` and `replay` are active.

@@ -30,4 +30,4 @@ M1 and M2 never depend on each other.
 - Do not refactor other modules. If an earlier defect blocks you, fix it minimally and log it under Decisions in PROJECT_STATE.md.
 - Do not install system-wide, delete user files, or commit data, models or secrets.
 - If blocked (download fails, hardware needed, unclear requirement): STOP, write it under BLOCKERS in PROJECT_STATE.md and ask me. Do not work around it silently.
-- Session end: run pytest, update PROJECT_STATE.md, git commit and tag, then a summary of at most 10 lines that includes anything that failed or was not verified.
+- Session end: run pytest, review and update AGENTS.md, docs/PROJECT_STATE.md and docs/INTERFACES.md, git commit and tag, then a summary of at most 10 lines that includes anything that failed or was not verified.
