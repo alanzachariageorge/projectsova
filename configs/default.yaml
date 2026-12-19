@@ -1,0 +1,88 @@
+# SOVA default configuration (contract v1)
+# Starting values only; tune on Days 16-17.
+traffic_side: left
+
+source:
+  width: 1280
+  height: 720
+  fps: 30
+
+m1:
+  model: models/yolov8n.pt
+  imgsz: 640
+  conf: 0.40              # report: about 0.40, to be determined experimentally
+  iou: 0.50
+  classes: [car, motorcycle, bus, truck]   # resolved through model.names
+  device: auto
+  far_roi:
+    enabled: false
+    x: 0.30
+    y: 0.35
+    w: 0.40
+    h: 0.25
+  history_len: 60
+  tracker:
+    use_low_conf: false
+    track_buffer: 30
+    match_thresh: 0.8
+
+m2:
+  backend: auto           # ufld | classical | auto
+  weights: models/culane_res18.pth
+  run_every_n: 1
+  hold_frames: 10
+  lane_conf_min: 0.5
+
+m3:
+  lane_width_m: 3.0
+  class_width_m:
+    car: 1.8
+    motorcycle: 0.8
+    bus: 2.5
+    truck: 2.5
+  kf:
+    q_acc: 2.0
+    r_scale: 1.0
+    gate_chi2: 9.0
+  eps_v_closing_mps: 0.5
+  min_track_hits: 5
+  lane_role_min_frames: 3
+  recent_lost_window_s: 2.0
+  ego_speed:
+    mode: manual
+    manual_kmh: 30.0
+    stale_s: 2.0
+
+m4:
+  delta_v_mps: 8.0              # assumed speed advantage of the following car over the truck
+  truck_length_m: 12.0          # measure your vehicle
+  follow_gap_m: 8.0
+  car_length_m: 4.5
+  clear_gap_m: 8.0
+  lane_change_time_s: 2.0
+  d_margin_m: 20.0
+  k_ttc_safety: 1.5
+  assumed_oncoming_kmh: 60.0    # used only when no oncoming vehicle is visible
+  perception_range_m: 100.0     # placeholder: MUST be measured on Day 17
+  min_return_gap_m: 25.0        # lead vehicle ahead of the truck in the ego lane
+  conf_min: 0.6
+  stale_s: 0.3
+  fsm:
+    n_to_unsafe: 2
+    n_to_safe: 8
+    min_dwell_unsafe_s: 1.0
+    min_dwell_safe_s: 0.5
+    enter_safe_ratio: 1.15
+    stay_safe_ratio: 1.0
+
+m5:
+  transport: serial           # serial | loopback | none
+  port: auto
+  baud: 115200
+  heartbeat_hz: 10
+  esp32_timeout_ms: 500
+
+pipeline:
+  queue_size: 2
+  drop_policy: oldest
+  target_fps: 15

@@ -1,0 +1,9 @@
+numpy
+opencv-python
+ultralytics
+pyyaml
+pyserial
+scipy
+matplotlib
+tqdm
+rich

@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sova"
+version = "0.1.0"
+description = "SOVA: Safe Overtake Vision Assistant (B.Tech driver-assistance prototype)"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "numpy",
+    "opencv-python",
+    "ultralytics",
+    "pyyaml",
+    "pyserial",
+    "scipy",
+    "matplotlib",
+    "tqdm",
+    "rich",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "ruff",
+    "mypy",
+]
+
+[project.scripts]
+sova = "sova.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+check_untyped_defs = true

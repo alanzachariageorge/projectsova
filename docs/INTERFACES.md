@@ -1,0 +1,119 @@
+# SOVA interfaces (contract v1)
+Any change here must update src/sova/types.py and tests in the same commit.
+
+## 1. Conventions
+- Image coordinates: pixels in the ORIGINAL frame, origin top-left, x right, y down.
+- Road coordinates: metres on the road plane. Z = forward distance from the camera's ground point, X = lateral, positive to the RIGHT of the ego path.
+- Time: float seconds, monotonic clock. frame_id: int, increases by 1 per captured frame.
+- v_rel = (d_t - d_{t-dt}) / dt. Negative = closing. TTC = -d / v_rel, valid only if v_rel < -eps_v_closing_mps, else None.
+- Traffic is on the LEFT: the OPPOSITE lane is to the right of the EGO lane.
+- Confidence values are floats in [0, 1].
+
+## 2. Enums
+    Decision: SAFE | UNSAFE | UNCERTAIN
+    Led: GREEN | RED | WHITE        wire codes G | R | W
+    DECISION_TO_LED: SAFE->GREEN, UNSAFE->RED, UNCERTAIN->WHITE
+    LaneRole: EGO_AHEAD | OPPOSITE | ADJACENT_SAME | OFF_ROAD | UNKNOWN
+    Direction: ONCOMING | SAME_DIR | STATIONARY | UNKNOWN
+    TrackState: tentative | confirmed | lost
+
+## 3. Data types (frozen dataclasses, each with to_dict() for JSON logging)
+    FramePacket: frame_id:int, t:float, image:ndarray(H,W,3,BGR,uint8), source_id:str
+    Detection: cls_id:int, cls_name:str, conf:float, xyxy:(x1,y1,x2,y2)
+    Track: track_id:int, cls_name:str, conf:float, xyxy, bottom_center:(x,y),
+           history: tuple[(t,x,y)] oldest first (max m1.history_len), state:TrackState,
+           age:int, hits:int, time_since_update:int, frame_id:int, t:float
+    M1Output: frame_id, t, tracks:list[Track], n_detections:int, latency_ms:float, ok:bool
+    LaneBoundary: idx:int (0 = leftmost), points:ndarray(N,2), poly:tuple (x = f(y) coefficients),
+           conf:float, synthetic:bool
+    LaneRegion: region_id:int, polygon:ndarray(K,2), left_boundary:int|None, right_boundary:int|None,
+           role:str (EGO | OPPOSITE | ADJACENT_SAME | UNKNOWN)
+    M2Output: frame_id, t, boundaries:list[LaneBoundary], regions:list[LaneRegion],
+           ego_region_id:int|None, lane_conf:float, ego_ref_x_bottom:float, synthetic:bool,
+           backend:str, age_frames:int, latency_ms:float, ok:bool
+    VehicleState: track_id:int, cls_name:str, lane_role:LaneRole, lateral_m:float|None,
+           dist_m:float|None, dist_sigma_m:float|None, dist_filtered_m:float|None,
+           v_rel_mps:float|None, ttc_s:float|None, ttc_valid:bool, direction:Direction,
+           est_conf:float, flags:tuple[str,...]
+    SceneSummary: nearest_oncoming:VehicleState|None, lead_ahead:VehicleState|None,
+           recent_oncoming_lost:bool, n_oncoming:int
+    EgoSpeed: mps:float|None, t:float, source:str (manual | file | gps | none), valid:bool
+    M3Output: frame_id, t, vehicles:list[VehicleState], scene:SceneSummary, ego_speed:EgoSpeed,
+           calib_ok:bool, image_quality:float, latency_ms:float, ok:bool
+    M4Output: frame_id, t, raw:Decision, final:Decision, risk:float, confidence:float,
+           d_required_m:float|None, d_available_m:float|None, reasons:tuple[str,...],
+           fsm_state:str, ok:bool
+
+Every module returns an output with ok=False (never raises) when it fails. M4 turns ok=False
+or stale input into UNCERTAIN.
+
+## 4. UART protocol (PC <-> ESP32, 115200 baud, 8N1, ASCII lines)
+PC to ESP32:  $SOVA,<seq>,<code>*<CS>\n
+ESP32 to PC:  $ACK,<seq>,<code>*<CS>\n   (sent only for valid frames)
+    seq  = decimal 0..65535, wraps to 0
+    code = G | R | W
+    CS   = two uppercase hex digits: XOR of every byte between '$' and '*' (exclusive)
+Golden vectors (computed):
+    $SOVA,12,R*5A
+    $SOVA,0,G*7C
+    $SOVA,65535,W*6C
+    $ACK,12,R*18
+Rules:
+- PC sends the current state every 100 ms (10 Hz) even when unchanged (heartbeat).
+- ESP32 shows WHITE at power-up (an optional bench self-test, off in field builds, may flash R, G, W first) and whenever no VALID frame arrived
+  within 500 ms.
+- Invalid frames (bad checksum, unknown code, bad length, missing terminator, garbage) are ignored
+  and do NOT refresh the timeout timer.
+- Maximum line length 32 bytes. Receiver resynchronises on the next '$'.
+
+## 5. Default config (configs/default.yaml). Starting values only; tune on Days 16-17.
+    traffic_side: left
+    source: {width: 1280, height: 720, fps: 30}
+    m1:
+      model: models/yolov8n.pt
+      imgsz: 640
+      conf: 0.40              # report: about 0.40, to be determined experimentally
+      iou: 0.50
+      classes: [car, motorcycle, bus, truck]   # resolved through model.names
+      device: auto
+      far_roi: {enabled: false, x: 0.30, y: 0.35, w: 0.40, h: 0.25}
+      history_len: 60
+      tracker: {use_low_conf: false, track_buffer: 30, match_thresh: 0.8}
+    m2:
+      backend: auto           # ufld | classical | auto
+      weights: models/culane_res18.pth
+      run_every_n: 1
+      hold_frames: 10
+      lane_conf_min: 0.5
+    m3:
+      lane_width_m: 3.0
+      class_width_m: {car: 1.8, motorcycle: 0.8, bus: 2.5, truck: 2.5}
+      kf: {q_acc: 2.0, r_scale: 1.0, gate_chi2: 9.0}
+      eps_v_closing_mps: 0.5
+      min_track_hits: 5
+      lane_role_min_frames: 3
+      recent_lost_window_s: 2.0
+      ego_speed: {mode: manual, manual_kmh: 30.0, stale_s: 2.0}
+    m4:
+      delta_v_mps: 8.0              # assumed speed advantage of the following car over the truck
+      truck_length_m: 12.0          # measure your vehicle
+      follow_gap_m: 8.0
+      car_length_m: 4.5
+      clear_gap_m: 8.0
+      lane_change_time_s: 2.0
+      d_margin_m: 20.0
+      k_ttc_safety: 1.5
+      assumed_oncoming_kmh: 60.0    # used only when no oncoming vehicle is visible
+      perception_range_m: 100.0     # placeholder: MUST be measured on Day 17
+      min_return_gap_m: 25.0        # lead vehicle ahead of the truck in the ego lane
+      conf_min: 0.6
+      stale_s: 0.3
+      fsm: {n_to_unsafe: 2, n_to_safe: 8, min_dwell_unsafe_s: 1.0, min_dwell_safe_s: 0.5,
+            enter_safe_ratio: 1.15, stay_safe_ratio: 1.0}
+    m5:
+      transport: serial           # serial | loopback | none
+      port: auto
+      baud: 115200
+      heartbeat_hz: 10
+      esp32_timeout_ms: 500
+    pipeline: {queue_size: 2, drop_policy: oldest, target_fps: 15}

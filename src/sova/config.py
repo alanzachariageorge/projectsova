@@ -1,0 +1,567 @@
+"""Typed configuration loader, validator, override merger, and hasher."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Sequence
+
+import yaml
+
+
+class ConfigError(ValueError):
+    """Raised when a configuration file or override is invalid."""
+
+
+# ---------------------------------------------------------------------------
+# Typed config dataclasses (matching docs/INTERFACES.md section 5)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SourceConfig:
+    width: int
+    height: int
+    fps: int
+
+
+@dataclass(frozen=True)
+class FarRoiConfig:
+    enabled: bool
+    x: float
+    y: float
+    w: float
+    h: float
+
+
+@dataclass(frozen=True)
+class TrackerConfig:
+    use_low_conf: bool
+    track_buffer: int
+    match_thresh: float
+
+
+@dataclass(frozen=True)
+class M1Config:
+    model: str
+    imgsz: int
+    conf: float
+    iou: float
+    classes: tuple[str, ...]
+    device: str
+    far_roi: FarRoiConfig
+    history_len: int
+    tracker: TrackerConfig
+
+
+@dataclass(frozen=True)
+class M2Config:
+    backend: str
+    weights: str
+    run_every_n: int
+    hold_frames: int
+    lane_conf_min: float
+
+
+@dataclass(frozen=True)
+class KalmanConfig:
+    q_acc: float
+    r_scale: float
+    gate_chi2: float
+
+
+@dataclass(frozen=True)
+class EgoSpeedConfig:
+    mode: str
+    manual_kmh: float
+    stale_s: float
+
+
+@dataclass(frozen=True)
+class M3Config:
+    lane_width_m: float
+    class_width_m: dict[str, float]
+    kf: KalmanConfig
+    eps_v_closing_mps: float
+    min_track_hits: int
+    lane_role_min_frames: int
+    recent_lost_window_s: float
+    ego_speed: EgoSpeedConfig
+
+
+@dataclass(frozen=True)
+class FsmConfig:
+    n_to_unsafe: int
+    n_to_safe: int
+    min_dwell_unsafe_s: float
+    min_dwell_safe_s: float
+    enter_safe_ratio: float
+    stay_safe_ratio: float
+
+
+@dataclass(frozen=True)
+class M4Config:
+    delta_v_mps: float
+    truck_length_m: float
+    follow_gap_m: float
+    car_length_m: float
+    clear_gap_m: float
+    lane_change_time_s: float
+    d_margin_m: float
+    k_ttc_safety: float
+    assumed_oncoming_kmh: float
+    perception_range_m: float
+    min_return_gap_m: float
+    conf_min: float
+    stale_s: float
+    fsm: FsmConfig
+
+
+@dataclass(frozen=True)
+class M5Config:
+    transport: str
+    port: str
+    baud: int
+    heartbeat_hz: float
+    esp32_timeout_ms: int
+
+
+@dataclass(frozen=True)
+class PipelineConfig:
+    queue_size: int
+    drop_policy: str
+    target_fps: int
+
+
+@dataclass(frozen=True)
+class SovaConfig:
+    traffic_side: str
+    source: SourceConfig
+    m1: M1Config
+    m2: M2Config
+    m3: M3Config
+    m4: M4Config
+    m5: M5Config
+    pipeline: PipelineConfig
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+# ---------------------------------------------------------------------------
+# Internal validation helpers
+# ---------------------------------------------------------------------------
+
+
+def _require_mapping(data: Any, path: str) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: expected mapping, got {type(data).__name__}")
+    return data
+
+
+def _check_keys(data: dict[str, Any], allowed: set[str], path: str) -> None:
+    unknown = sorted(set(data.keys()) - allowed)
+    if unknown:
+        raise ConfigError(f"{path}: unknown key(s): {', '.join(unknown)}")
+    missing = sorted(allowed - set(data.keys()))
+    if missing:
+        raise ConfigError(f"{path}: missing required key(s): {', '.join(missing)}")
+
+
+def _as_bool(value: Any, path: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{path}: expected bool, got {type(value).__name__} ({value!r})")
+    return value
+
+
+def _as_int(
+    value: Any,
+    path: str,
+    *,
+    min_value: int | None = None,
+    max_value: int | None = None,
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{path}: expected int, got {type(value).__name__} ({value!r})")
+    if min_value is not None and value < min_value:
+        raise ConfigError(f"{path}: must be >= {min_value}, got {value}")
+    if max_value is not None and value > max_value:
+        raise ConfigError(f"{path}: must be <= {max_value}, got {value}")
+    return value
+
+
+def _as_float(
+    value: Any,
+    path: str,
+    *,
+    min_value: float | None = None,
+    max_value: float | None = None,
+    gt_zero: bool = False,
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{path}: expected number, got {type(value).__name__} ({value!r})")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ConfigError(f"{path}: must be finite, got {value!r}")
+    if gt_zero and fval <= 0.0:
+        raise ConfigError(f"{path}: must be > 0, got {fval}")
+    if min_value is not None and fval < min_value:
+        raise ConfigError(f"{path}: must be >= {min_value}, got {fval}")
+    if max_value is not None and fval > max_value:
+        raise ConfigError(f"{path}: must be <= {max_value}, got {fval}")
+    return fval
+
+
+def _as_str(value: Any, path: str, *, choices: set[str] | None = None, non_empty: bool = True) -> str:
+    if not isinstance(value, str):
+        raise ConfigError(f"{path}: expected str, got {type(value).__name__} ({value!r})")
+    if non_empty and not value.strip():
+        raise ConfigError(f"{path}: must not be empty")
+    if choices is not None and value not in choices:
+        raise ConfigError(f"{path}: must be one of {sorted(choices)}, got {value!r}")
+    return value
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any], path: str = "root") -> dict[str, Any]:
+    merged = copy.deepcopy(base)
+    for key, val in override.items():
+        if key not in merged:
+            raise ConfigError(f"{path}: unknown override key '{key}'")
+        if isinstance(merged[key], dict) and isinstance(val, dict):
+            # Allow replacing/updating class_width_m keys only if they already exist
+            merged[key] = _deep_merge(merged[key], val, f"{path}.{key}")
+        elif isinstance(merged[key], dict) and not isinstance(val, dict):
+            raise ConfigError(
+                f"{path}.{key}: expected mapping to override section, got {type(val).__name__}"
+            )
+        else:
+            merged[key] = copy.deepcopy(val)
+    return merged
+
+
+def _apply_cli_override(data: dict[str, Any], expr: str) -> None:
+    if "=" not in expr:
+        raise ConfigError(f"Invalid override {expr!r}: expected dotted.key=value")
+    dotted_key, raw_value = expr.split("=", 1)
+    parts = [p.strip() for p in dotted_key.split(".")]
+    if not parts or any(not p for p in parts):
+        raise ConfigError(f"Invalid override key in {expr!r}")
+
+    try:
+        parsed_value = yaml.safe_load(raw_value)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"Could not parse override value in {expr!r}: {exc}") from exc
+
+    target: dict[str, Any] = data
+    for idx, part in enumerate(parts[:-1]):
+        if part not in target:
+            raise ConfigError(f"Unknown override key '{'.'.join(parts[: idx + 1])}'")
+        if not isinstance(target[part], dict):
+            raise ConfigError(f"Cannot descend into non-mapping key '{'.'.join(parts[: idx + 1])}'")
+        target = target[part]
+
+    leaf = parts[-1]
+    if leaf not in target:
+        raise ConfigError(f"Unknown override key '{dotted_key}'")
+    target[leaf] = parsed_value
+
+
+def _read_yaml_mapping(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        raise ConfigError(f"Config file not found: {path}")
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"Failed to parse YAML {path}: {exc}") from exc
+    if raw is None:
+        return {}
+    return _require_mapping(raw, str(path))
+
+
+def _build_config(raw: dict[str, Any]) -> SovaConfig:
+    _check_keys(
+        raw,
+        {"traffic_side", "source", "m1", "m2", "m3", "m4", "m5", "pipeline"},
+        "root",
+    )
+
+    traffic_side = _as_str(raw["traffic_side"], "traffic_side", choices={"left", "right"})
+
+    # source
+    src_d = _require_mapping(raw["source"], "source")
+    _check_keys(src_d, {"width", "height", "fps"}, "source")
+    source = SourceConfig(
+        width=_as_int(src_d["width"], "source.width", min_value=1),
+        height=_as_int(src_d["height"], "source.height", min_value=1),
+        fps=_as_int(src_d["fps"], "source.fps", min_value=1),
+    )
+
+    # m1
+    m1_d = _require_mapping(raw["m1"], "m1")
+    _check_keys(
+        m1_d,
+        {
+            "model",
+            "imgsz",
+            "conf",
+            "iou",
+            "classes",
+            "device",
+            "far_roi",
+            "history_len",
+            "tracker",
+        },
+        "m1",
+    )
+    classes_raw = m1_d["classes"]
+    if not isinstance(classes_raw, list) or not classes_raw:
+        raise ConfigError("m1.classes: expected non-empty list of class names")
+    classes = tuple(_as_str(c, f"m1.classes[{i}]") for i, c in enumerate(classes_raw))
+
+    far_d = _require_mapping(m1_d["far_roi"], "m1.far_roi")
+    _check_keys(far_d, {"enabled", "x", "y", "w", "h"}, "m1.far_roi")
+    far_x = _as_float(far_d["x"], "m1.far_roi.x", min_value=0.0, max_value=1.0)
+    far_y = _as_float(far_d["y"], "m1.far_roi.y", min_value=0.0, max_value=1.0)
+    far_w = _as_float(far_d["w"], "m1.far_roi.w", gt_zero=True, max_value=1.0)
+    far_h = _as_float(far_d["h"], "m1.far_roi.h", gt_zero=True, max_value=1.0)
+    if far_x + far_w > 1.0 + 1e-9 or far_y + far_h > 1.0 + 1e-9:
+        raise ConfigError("m1.far_roi: x + w and y + h must each be <= 1.0")
+    far_roi = FarRoiConfig(
+        enabled=_as_bool(far_d["enabled"], "m1.far_roi.enabled"),
+        x=far_x,
+        y=far_y,
+        w=far_w,
+        h=far_h,
+    )
+
+    trk_d = _require_mapping(m1_d["tracker"], "m1.tracker")
+    _check_keys(trk_d, {"use_low_conf", "track_buffer", "match_thresh"}, "m1.tracker")
+    tracker = TrackerConfig(
+        use_low_conf=_as_bool(trk_d["use_low_conf"], "m1.tracker.use_low_conf"),
+        track_buffer=_as_int(trk_d["track_buffer"], "m1.tracker.track_buffer", min_value=1),
+        match_thresh=_as_float(
+            trk_d["match_thresh"], "m1.tracker.match_thresh", gt_zero=True, max_value=1.0
+        ),
+    )
+
+    m1 = M1Config(
+        model=_as_str(m1_d["model"], "m1.model"),
+        imgsz=_as_int(m1_d["imgsz"], "m1.imgsz", min_value=32),
+        conf=_as_float(m1_d["conf"], "m1.conf", min_value=0.0, max_value=1.0),
+        iou=_as_float(m1_d["iou"], "m1.iou", min_value=0.0, max_value=1.0),
+        classes=classes,
+        device=_as_str(m1_d["device"], "m1.device"),
+        far_roi=far_roi,
+        history_len=_as_int(m1_d["history_len"], "m1.history_len", min_value=1),
+        tracker=tracker,
+    )
+
+    # m2
+    m2_d = _require_mapping(raw["m2"], "m2")
+    _check_keys(m2_d, {"backend", "weights", "run_every_n", "hold_frames", "lane_conf_min"}, "m2")
+    m2 = M2Config(
+        backend=_as_str(m2_d["backend"], "m2.backend", choices={"ufld", "classical", "auto"}),
+        weights=_as_str(m2_d["weights"], "m2.weights"),
+        run_every_n=_as_int(m2_d["run_every_n"], "m2.run_every_n", min_value=1),
+        hold_frames=_as_int(m2_d["hold_frames"], "m2.hold_frames", min_value=0),
+        lane_conf_min=_as_float(m2_d["lane_conf_min"], "m2.lane_conf_min", min_value=0.0, max_value=1.0),
+    )
+
+    # m3
+    m3_d = _require_mapping(raw["m3"], "m3")
+    _check_keys(
+        m3_d,
+        {
+            "lane_width_m",
+            "class_width_m",
+            "kf",
+            "eps_v_closing_mps",
+            "min_track_hits",
+            "lane_role_min_frames",
+            "recent_lost_window_s",
+            "ego_speed",
+        },
+        "m3",
+    )
+    cw_d = _require_mapping(m3_d["class_width_m"], "m3.class_width_m")
+    if not cw_d:
+        raise ConfigError("m3.class_width_m: must not be empty")
+    class_width_m = {
+        _as_str(k, "m3.class_width_m key"): _as_float(
+            v, f"m3.class_width_m.{k}", gt_zero=True
+        )
+        for k, v in cw_d.items()
+    }
+
+    kf_d = _require_mapping(m3_d["kf"], "m3.kf")
+    _check_keys(kf_d, {"q_acc", "r_scale", "gate_chi2"}, "m3.kf")
+    kf = KalmanConfig(
+        q_acc=_as_float(kf_d["q_acc"], "m3.kf.q_acc", gt_zero=True),
+        r_scale=_as_float(kf_d["r_scale"], "m3.kf.r_scale", gt_zero=True),
+        gate_chi2=_as_float(kf_d["gate_chi2"], "m3.kf.gate_chi2", gt_zero=True),
+    )
+
+    ego_d = _require_mapping(m3_d["ego_speed"], "m3.ego_speed")
+    _check_keys(ego_d, {"mode", "manual_kmh", "stale_s"}, "m3.ego_speed")
+    ego_speed = EgoSpeedConfig(
+        mode=_as_str(ego_d["mode"], "m3.ego_speed.mode", choices={"manual", "file", "gps", "none"}),
+        manual_kmh=_as_float(ego_d["manual_kmh"], "m3.ego_speed.manual_kmh", min_value=0.0),
+        stale_s=_as_float(ego_d["stale_s"], "m3.ego_speed.stale_s", gt_zero=True),
+    )
+
+    m3 = M3Config(
+        lane_width_m=_as_float(m3_d["lane_width_m"], "m3.lane_width_m", gt_zero=True),
+        class_width_m=class_width_m,
+        kf=kf,
+        eps_v_closing_mps=_as_float(m3_d["eps_v_closing_mps"], "m3.eps_v_closing_mps", min_value=0.0),
+        min_track_hits=_as_int(m3_d["min_track_hits"], "m3.min_track_hits", min_value=1),
+        lane_role_min_frames=_as_int(
+            m3_d["lane_role_min_frames"], "m3.lane_role_min_frames", min_value=1
+        ),
+        recent_lost_window_s=_as_float(
+            m3_d["recent_lost_window_s"], "m3.recent_lost_window_s", min_value=0.0
+        ),
+        ego_speed=ego_speed,
+    )
+
+    # m4
+    m4_d = _require_mapping(raw["m4"], "m4")
+    _check_keys(
+        m4_d,
+        {
+            "delta_v_mps",
+            "truck_length_m",
+            "follow_gap_m",
+            "car_length_m",
+            "clear_gap_m",
+            "lane_change_time_s",
+            "d_margin_m",
+            "k_ttc_safety",
+            "assumed_oncoming_kmh",
+            "perception_range_m",
+            "min_return_gap_m",
+            "conf_min",
+            "stale_s",
+            "fsm",
+        },
+        "m4",
+    )
+    fsm_d = _require_mapping(m4_d["fsm"], "m4.fsm")
+    _check_keys(
+        fsm_d,
+        {
+            "n_to_unsafe",
+            "n_to_safe",
+            "min_dwell_unsafe_s",
+            "min_dwell_safe_s",
+            "enter_safe_ratio",
+            "stay_safe_ratio",
+        },
+        "m4.fsm",
+    )
+    enter_safe_ratio = _as_float(fsm_d["enter_safe_ratio"], "m4.fsm.enter_safe_ratio", gt_zero=True)
+    stay_safe_ratio = _as_float(fsm_d["stay_safe_ratio"], "m4.fsm.stay_safe_ratio", gt_zero=True)
+    if enter_safe_ratio < stay_safe_ratio:
+        raise ConfigError(
+            "m4.fsm: enter_safe_ratio must be >= stay_safe_ratio for hysteresis"
+        )
+    fsm = FsmConfig(
+        n_to_unsafe=_as_int(fsm_d["n_to_unsafe"], "m4.fsm.n_to_unsafe", min_value=1),
+        n_to_safe=_as_int(fsm_d["n_to_safe"], "m4.fsm.n_to_safe", min_value=1),
+        min_dwell_unsafe_s=_as_float(fsm_d["min_dwell_unsafe_s"], "m4.fsm.min_dwell_unsafe_s", min_value=0.0),
+        min_dwell_safe_s=_as_float(fsm_d["min_dwell_safe_s"], "m4.fsm.min_dwell_safe_s", min_value=0.0),
+        enter_safe_ratio=enter_safe_ratio,
+        stay_safe_ratio=stay_safe_ratio,
+    )
+    m4 = M4Config(
+        delta_v_mps=_as_float(m4_d["delta_v_mps"], "m4.delta_v_mps", gt_zero=True),
+        truck_length_m=_as_float(m4_d["truck_length_m"], "m4.truck_length_m", gt_zero=True),
+        follow_gap_m=_as_float(m4_d["follow_gap_m"], "m4.follow_gap_m", min_value=0.0),
+        car_length_m=_as_float(m4_d["car_length_m"], "m4.car_length_m", gt_zero=True),
+        clear_gap_m=_as_float(m4_d["clear_gap_m"], "m4.clear_gap_m", min_value=0.0),
+        lane_change_time_s=_as_float(m4_d["lane_change_time_s"], "m4.lane_change_time_s", min_value=0.0),
+        d_margin_m=_as_float(m4_d["d_margin_m"], "m4.d_margin_m", min_value=0.0),
+        k_ttc_safety=_as_float(m4_d["k_ttc_safety"], "m4.k_ttc_safety", gt_zero=True),
+        assumed_oncoming_kmh=_as_float(
+            m4_d["assumed_oncoming_kmh"], "m4.assumed_oncoming_kmh", min_value=0.0
+        ),
+        perception_range_m=_as_float(m4_d["perception_range_m"], "m4.perception_range_m", gt_zero=True),
+        min_return_gap_m=_as_float(m4_d["min_return_gap_m"], "m4.min_return_gap_m", min_value=0.0),
+        conf_min=_as_float(m4_d["conf_min"], "m4.conf_min", min_value=0.0, max_value=1.0),
+        stale_s=_as_float(m4_d["stale_s"], "m4.stale_s", gt_zero=True),
+        fsm=fsm,
+    )
+
+    # m5
+    m5_d = _require_mapping(raw["m5"], "m5")
+    _check_keys(m5_d, {"transport", "port", "baud", "heartbeat_hz", "esp32_timeout_ms"}, "m5")
+    m5 = M5Config(
+        transport=_as_str(m5_d["transport"], "m5.transport", choices={"serial", "loopback", "none"}),
+        port=_as_str(m5_d["port"], "m5.port"),
+        baud=_as_int(m5_d["baud"], "m5.baud", min_value=1),
+        heartbeat_hz=_as_float(m5_d["heartbeat_hz"], "m5.heartbeat_hz", gt_zero=True),
+        esp32_timeout_ms=_as_int(m5_d["esp32_timeout_ms"], "m5.esp32_timeout_ms", min_value=1),
+    )
+
+    # pipeline
+    pipe_d = _require_mapping(raw["pipeline"], "pipeline")
+    _check_keys(pipe_d, {"queue_size", "drop_policy", "target_fps"}, "pipeline")
+    pipeline = PipelineConfig(
+        queue_size=_as_int(pipe_d["queue_size"], "pipeline.queue_size", min_value=1),
+        drop_policy=_as_str(pipe_d["drop_policy"], "pipeline.drop_policy", choices={"oldest", "newest"}),
+        target_fps=_as_int(pipe_d["target_fps"], "pipeline.target_fps", min_value=1),
+    )
+
+    return SovaConfig(
+        traffic_side=traffic_side,
+        source=source,
+        m1=m1,
+        m2=m2,
+        m3=m3,
+        m4=m4,
+        m5=m5,
+        pipeline=pipeline,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+
+def default_config_path() -> Path:
+    """Return the path to configs/default.yaml relative to the repository root."""
+    return Path(__file__).resolve().parents[2] / "configs" / "default.yaml"
+
+
+def load_config(
+    config_path: str | Path | None = None,
+    override_path: str | Path | None = None,
+    overrides: Sequence[str] | None = None,
+) -> SovaConfig:
+    """Load, merge, validate, and return a typed SovaConfig."""
+    base_path = Path(config_path) if config_path is not None else default_config_path()
+    data = _read_yaml_mapping(base_path)
+
+    # Validate base config structure first so unknown keys in base fail clearly.
+    _build_config(data)
+
+    if override_path is not None:
+        ovr_data = _read_yaml_mapping(Path(override_path))
+        data = _deep_merge(data, ovr_data, "override")
+
+    if overrides:
+        for expr in overrides:
+            _apply_cli_override(data, expr)
+
+    return _build_config(data)
+
+
+def config_hash(cfg: SovaConfig) -> str:
+    """Return a deterministic short SHA-256 hex digest of a SovaConfig."""
+    payload = json.dumps(cfg.to_dict(), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]

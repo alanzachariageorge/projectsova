@@ -1,0 +1,33 @@
+# SOVA: Safe Overtake Vision Assistant (agent rules)
+
+## What this is
+B.Tech final-year driver-assistance prototype (College of Engineering Adoor). A forward-facing camera on a heavy vehicle (truck or bus) watches the road ahead. Software decides whether overtaking looks SAFE, UNSAFE or UNCERTAIN for the FOLLOWING driver. An ESP32 shows GREEN, RED or WHITE on a rear LED. The system never controls any vehicle.
+Traffic drives on the LEFT (India), so the opposing lane is to the RIGHT of the ego lane. Config key: traffic_side: left.
+
+## Safety rules (never break these)
+1. Never output GREEN on missing, stale, invalid or low-confidence evidence. Default and fallback = UNCERTAIN (WHITE).
+2. Any exception, timeout, lost link, or startup state = UNCERTAIN / WHITE.
+3. SAFE is a recommendation, never a guarantee. UI text must not claim it is safe to overtake.
+4. Never invent results, metrics, benchmarks, URLs or API names. If you cannot verify something, say so. Quote numbers only from runs you executed.
+
+## Architecture
+Camera -> FramePacket -> M1 Vehicle Perception and Tracking (YOLOv8n + ByteTrack) AND, in parallel, M2 Lane and Road Understanding (UFLD-v2 CULane ResNet-18, classical fallback) -> M3 Spatial and Motion Estimation (calibration, ground-plane distance, Kalman filter, relative speed, TTC) -> M4 Overtaking Decision (rules + FSM + hysteresis) -> M5 Driver Output (UART -> ESP32 -> LED).
+M1 and M2 never depend on each other.
+
+## Conventions
+- Python 3.10 to 3.12, type hints everywhere. Firmware: Arduino C++ for ESP32.
+- Data types come only from src/sova/types.py and are specified in docs/INTERFACES.md. Changing a contract means updating INTERFACES.md, types.py and tests in the same commit.
+- Units: metres, seconds, m/s, pixels. Image origin top-left. Time = float seconds on a monotonic clock.
+- Sign convention: v_rel = (d_t - d_{t-dt}) / dt. NEGATIVE means closing. TTC = -d / v_rel only when v_rel < -eps.
+- Every tunable number lives in configs/*.yaml; a new key is added to configs/default.yaml and docs/INTERFACES.md section 5 together. No magic numbers in code.
+- Cross-platform: pathlib, no bash-only scripts. Everything runs as: python -m sova <command>.
+- Each module is a package with module.py as its public entry. Modules import each other only through types.py.
+
+## Working agreement
+- Session start: read docs/PROJECT_STATE.md and docs/INTERFACES.md. Work only on the scope of the day's prompt.
+- Before using a library, verify its real API (read installed source, pip show, --help). Do not guess.
+- Write pytest tests with the code. No network in tests. Skip, do not fail, when a model file is missing.
+- Do not refactor other modules. If an earlier defect blocks you, fix it minimally and log it under Decisions in PROJECT_STATE.md.
+- Do not install system-wide, delete user files, or commit data, models or secrets.
+- If blocked (download fails, hardware needed, unclear requirement): STOP, write it under BLOCKERS in PROJECT_STATE.md and ask me. Do not work around it silently.
+- Session end: run pytest, update PROJECT_STATE.md, git commit and tag, then a summary of at most 10 lines that includes anything that failed or was not verified.

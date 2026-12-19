@@ -1,0 +1,140 @@
+"""Command-line entry point for `python -m sova <command>`."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import Sequence
+
+STUB_COMMANDS: dict[str, int] = {
+    "output-test": 3,
+    "m1-demo": 4,
+    "m1-run": 5,
+    "m2-demo": 6,
+    "calibrate": 8,
+    "m3-demo": 10,
+    "sim-run": 12,
+    "run": 13,
+    "hw-test": 14,
+    "eval": 16,
+    "faults": 18,
+    "demo": 19,
+}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="sova",
+        description="SOVA: Safe Overtake Vision Assistant CLI",
+    )
+    parser.add_argument("--config", default=None, help="Path to base YAML config")
+    parser.add_argument("--override", default=None, help="Path to override YAML config")
+    parser.add_argument(
+        "--set",
+        dest="overrides",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Override config key (dotted path), e.g. --set m1.conf=0.5",
+    )
+
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser("doctor", help="Check OS, Python, packages, hardware, and config")
+
+    rec = subparsers.add_parser("record", help="Record frames and timestamps to mp4 + frames.jsonl")
+    rec.add_argument("--source", required=True, help="Camera index, video path, or stream URL")
+    rec.add_argument("--out", required=True, help="Output prefix, e.g. data/raw/test_cam")
+    rec.add_argument("--no-show", action="store_true", help="Disable live preview window")
+    rec.add_argument("--max-frames", type=int, default=None, help="Stop after N frames")
+    rec.add_argument("--max-seconds", type=float, default=None, help="Stop after S seconds")
+    rec.add_argument(
+        "--min-free-mb",
+        type=float,
+        default=50.0,
+        help="Minimum free disk space safety threshold in MiB (default: 50)",
+    )
+
+    rep = subparsers.add_parser("replay", help="Replay a video using the unified FrameSource path")
+    rep.add_argument("video", help="Path to video file")
+    rep.add_argument("--show", action="store_true", help="Show OpenCV HUD window")
+    rep.add_argument(
+        "--deterministic",
+        action="store_true",
+        help="Read every frame as fast as possible (no realtime pacing)",
+    )
+    rep.add_argument("--speed", type=float, default=1.0, help="Playback speed multiplier (default: 1.0)")
+    rep.add_argument("--max-frames", type=int, default=None, help="Stop after N frames")
+
+    for cmd, day in STUB_COMMANDS.items():
+        subparsers.add_parser(cmd, help=f"Not implemented yet (Day {day})")
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    # Allow extra unparsed flags on stub commands so e.g. `sova run --show` still prints the stub.
+    args, unknown = parser.parse_known_args(argv)
+
+    if args.command in STUB_COMMANDS:
+        day = STUB_COMMANDS[args.command]
+        print(f"not implemented yet (Day {day})")
+        return 2
+
+    if unknown:
+        parser.error(f"unrecognized arguments: {' '.join(unknown)}")
+
+    if args.command == "doctor":
+        from sova.doctor import run_doctor
+
+        return run_doctor(
+            config_path=args.config,
+            override_path=args.override,
+            overrides=args.overrides,
+        )
+
+    from sova.config import ConfigError, load_config
+    from sova.logging_utils import setup_logging
+
+    setup_logging()
+    try:
+        cfg = load_config(
+            config_path=args.config,
+            override_path=args.override,
+            overrides=args.overrides,
+        )
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.command == "record":
+        from sova.io.recorder import record_command
+
+        return record_command(
+            source_spec=args.source,
+            out_prefix=args.out,
+            cfg=cfg,
+            show=not args.no_show,
+            max_frames=args.max_frames,
+            max_seconds=args.max_seconds,
+            min_free_mb=args.min_free_mb,
+        )
+
+    if args.command == "replay":
+        from sova.io.replay import replay_command
+
+        return replay_command(
+            video=args.video,
+            cfg=cfg,
+            show=args.show,
+            deterministic=args.deterministic,
+            speed=args.speed,
+            max_frames=args.max_frames,
+        )
+
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

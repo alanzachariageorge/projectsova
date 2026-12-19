@@ -1,0 +1,32 @@
+# Virtual environments
+.venv/
+venv/
+
+# Python caches and build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Models, data, logs, and media (never commit)
+models/
+data/raw/
+logs/
+*.pt
+*.pth
+*.onnx
+*.mp4
+*.avi
+*.mkv
+
+# Environment / secrets / OS junk
+.env
+*.pem
+*.key
+.DS_Store
+Thumbs.db
