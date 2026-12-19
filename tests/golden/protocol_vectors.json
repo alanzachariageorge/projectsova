@@ -1,0 +1,251 @@
+{
+  "schema_version": 1,
+  "protocol": "SOVA UART v1 (docs/INTERFACES.md section 4)",
+  "max_line_len": 32,
+  "valid": [
+    {
+      "name": "golden_sova_12_R",
+      "line": "$SOVA,12,R*5A\n",
+      "prefix": "SOVA",
+      "seq": 12,
+      "code": "R",
+      "valid": true
+    },
+    {
+      "name": "golden_sova_0_G",
+      "line": "$SOVA,0,G*7C\n",
+      "prefix": "SOVA",
+      "seq": 0,
+      "code": "G",
+      "valid": true
+    },
+    {
+      "name": "golden_sova_65535_W",
+      "line": "$SOVA,65535,W*6C\n",
+      "prefix": "SOVA",
+      "seq": 65535,
+      "code": "W",
+      "valid": true
+    },
+    {
+      "name": "golden_ack_12_R",
+      "line": "$ACK,12,R*18\n",
+      "prefix": "ACK",
+      "seq": 12,
+      "code": "R",
+      "valid": true
+    }
+  ],
+  "invalid": [
+    {
+      "name": "bad_checksum_off_by_one",
+      "line": "$SOVA,12,R*5B\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "bad checksum"
+    },
+    {
+      "name": "bad_checksum_zeroed",
+      "line": "$SOVA,0,G*00\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "bad checksum"
+    },
+    {
+      "name": "lowercase_hex_checksum",
+      "line": "$SOVA,12,R*5a\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "lowercase hex checksum"
+    },
+    {
+      "name": "lowercase_hex_checksum_ack",
+      "line": "$SOVA,0,G*7c\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "lowercase hex checksum"
+    },
+    {
+      "name": "unknown_code_X",
+      "line": "$SOVA,1,X*62\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "unknown code"
+    },
+    {
+      "name": "lowercase_code_g",
+      "line": "$SOVA,0,g*5C\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "lowercase code"
+    },
+    {
+      "name": "multi_char_code_GR",
+      "line": "$SOVA,0,GR*2E\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "invalid code length"
+    },
+    {
+      "name": "missing_asterisk",
+      "line": "$SOVA,12,R5A\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "missing '*'"
+    },
+    {
+      "name": "extra_asterisk",
+      "line": "$SOVA,12,R**5A\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "extra '*'"
+    },
+    {
+      "name": "missing_newline",
+      "line": "$SOVA,12,R*5A",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "missing LF terminator"
+    },
+    {
+      "name": "crlf_terminator",
+      "line": "$SOVA,12,R*5A\r\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "CR not allowed"
+    },
+    {
+      "name": "seq_65536_overflow",
+      "line": "$SOVA,65536,W*6F\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "seq > 65535"
+    },
+    {
+      "name": "negative_seq",
+      "line": "$SOVA,-1,G*50\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "negative seq"
+    },
+    {
+      "name": "plus_sign_seq",
+      "line": "$SOVA,+1,G*56\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "non-digit sign in seq"
+    },
+    {
+      "name": "leading_zero_seq",
+      "line": "$SOVA,012,R*6A\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "leading zero in seq"
+    },
+    {
+      "name": "non_numeric_seq",
+      "line": "$SOVA,abc,R*39\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "non-numeric seq"
+    },
+    {
+      "name": "empty_line",
+      "line": "",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "empty line"
+    },
+    {
+      "name": "only_newline",
+      "line": "\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "missing '$'"
+    },
+    {
+      "name": "missing_dollar",
+      "line": "SOVA,12,R*5A\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "missing '$'"
+    },
+    {
+      "name": "extra_dollar",
+      "line": "$$SOVA,12,R*7E\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "extra '$'"
+    },
+    {
+      "name": "over_long_line",
+      "line": "$SOVA,1234567890123456789012,R*5A\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "exceeds 32 bytes"
+    },
+    {
+      "name": "binary_garbage_hex",
+      "hex": "fffe0001020a",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "binary garbage"
+    },
+    {
+      "name": "truncated_checksum_one_digit",
+      "line": "$SOVA,12,R*5\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "checksum length != 2"
+    },
+    {
+      "name": "empty_checksum",
+      "line": "$SOVA,12,R*\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "checksum empty"
+    },
+    {
+      "name": "three_digit_checksum",
+      "line": "$SOVA,12,R*05A\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "checksum length != 2"
+    },
+    {
+      "name": "extra_comma_field",
+      "line": "$SOVA,12,R,extra*0C\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "too many fields"
+    },
+    {
+      "name": "missing_comma_field",
+      "line": "$SOVA,12*24\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "too few fields"
+    },
+    {
+      "name": "wrong_prefix_ack_as_sova",
+      "line": "$ACK,12,R*18\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "wrong prefix"
+    },
+    {
+      "name": "whitespace_in_code",
+      "line": "$SOVA,12, R*7A\n",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "whitespace in code"
+    },
+    {
+      "name": "embedded_nul_hex",
+      "hex": "24534f56412c302c47002a37430a",
+      "expected_prefix": "SOVA",
+      "valid": false,
+      "reason": "embedded NUL byte"
+    }
+  ]
+}

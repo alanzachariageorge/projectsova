@@ -120,3 +120,4 @@ Rules:
 
 ## 6. Change log
 - 2026-12-19 (Day 2, tag `day02`): No changes to v1 enums, data types, UART protocol, or default config keys. Added `FrameSource` (`FileSource`, `CameraSource`, `StreamSource`), `Recorder` (`<name>.mp4` + `<name>.frames.jsonl`), `replay`, timing helpers, and HUD helpers; CLI `record` and `replay` are active.
+- 2026-12-19 (Day 3, tag `day03`): No changes to v1 enums, data types, UART protocol, or default config keys. Verified all 4 golden vectors in `tests/golden/protocol_vectors.json` alongside 30 invalid vectors for Day 14 reuse. Implemented M5 software path (`protocol.py`, `transport.py`, `esp32_sim.py`, `virtual_led.py`, `module.py` with `DriverOutput` stale-decision auto-WHITE at `m4.stale_s` and 10 Hz heartbeat); CLI `output-test` is active.

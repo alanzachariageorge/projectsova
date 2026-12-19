@@ -21,9 +21,10 @@ def test_stub_commands_print_day_and_exit_2(
     assert captured.out.strip() == f"not implemented yet (Day {day})"
 
 
-def test_record_and_replay_not_stubs() -> None:
+def test_implemented_commands_not_stubs() -> None:
     assert "record" not in STUB_COMMANDS
     assert "replay" not in STUB_COMMANDS
+    assert "output-test" not in STUB_COMMANDS
 
 
 def test_doctor_runs_without_crashing(monkeypatch: pytest.MonkeyPatch) -> None:

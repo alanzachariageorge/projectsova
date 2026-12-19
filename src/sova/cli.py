@@ -7,7 +7,6 @@ import sys
 from typing import Sequence
 
 STUB_COMMANDS: dict[str, int] = {
-    "output-test": 3,
     "m1-demo": 4,
     "m1-run": 5,
     "m2-demo": 6,
@@ -64,6 +63,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rep.add_argument("--speed", type=float, default=1.0, help="Playback speed multiplier (default: 1.0)")
     rep.add_argument("--max-frames", type=int, default=None, help="Stop after N frames")
+
+    out = subparsers.add_parser("output-test", help="Cycle M5 LED sequence via virtual/serial output")
+    out.add_argument(
+        "--transport",
+        choices=("loopback", "serial", "none"),
+        default="loopback",
+        help="Transport backend (default: loopback)",
+    )
+    out.add_argument(
+        "--sequence",
+        default="G,R,W,G",
+        help="Comma-separated state sequence of G, R, W (default: G,R,W,G)",
+    )
+    out.add_argument(
+        "--hold",
+        type=float,
+        default=2.0,
+        help="Seconds to hold each state (default: 2.0)",
+    )
+    out.add_argument("--port", default=None, help="Serial port override (default: config m5.port)")
+    out.add_argument("--headless", action="store_true", help="Skip OpenCV virtual LED window")
 
     for cmd, day in STUB_COMMANDS.items():
         subparsers.add_parser(cmd, help=f"Not implemented yet (Day {day})")
@@ -130,6 +150,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             deterministic=args.deterministic,
             speed=args.speed,
             max_frames=args.max_frames,
+        )
+
+    if args.command == "output-test":
+        from sova.m5_output.module import output_test_command
+
+        return output_test_command(
+            cfg=cfg,
+            transport_kind=args.transport,
+            sequence=args.sequence,
+            hold_s=args.hold,
+            port=args.port,
+            headless=args.headless,
         )
 
     parser.print_help()

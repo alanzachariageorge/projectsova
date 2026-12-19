@@ -22,6 +22,7 @@ M1 and M2 never depend on each other.
 - Every tunable number lives in configs/*.yaml; a new key is added to configs/default.yaml and docs/INTERFACES.md section 5 together. No magic numbers in code.
 - Cross-platform: pathlib, no bash-only scripts. Everything runs as: python -m sova <command>.
 - Each module is a package with module.py as its public entry. Modules import each other only through types.py.
+- M5 UART frames (`$SOVA,<seq>,<code>*<CS>\n` / `$ACK,<seq>,<code>*<CS>\n`) are verified strictly against `tests/golden/protocol_vectors.json`; Day 14 ESP32 firmware must reuse the same vectors.
 
 ## Working agreement
 - Session start: read docs/PROJECT_STATE.md and docs/INTERFACES.md. Work only on the scope of the day's prompt.
