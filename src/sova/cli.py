@@ -7,7 +7,6 @@ import sys
 from typing import Sequence
 
 STUB_COMMANDS: dict[str, int] = {
-    "m1-run": 5,
     "m2-demo": 6,
     "calibrate": 8,
     "m3-demo": 10,
@@ -94,6 +93,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     m1d.add_argument("--max-frames", type=int, default=None, help="Stop after N frames")
 
+    m1r = subparsers.add_parser("m1-run", help="Run M1 YOLOv8n + ByteTrack on a video and write JSONL")
+    m1r.add_argument("video", help="Path to video file (or camera index / stream URL)")
+    m1r.add_argument(
+        "--out",
+        required=True,
+        help="Output JSONL path, e.g. logs/m1_clip.jsonl",
+    )
+    m1r.add_argument("--show", action="store_true", help="Show OpenCV tracking HUD window")
+    m1r.add_argument(
+        "--deterministic",
+        action="store_true",
+        help="Read every frame as fast as possible (no realtime pacing)",
+    )
+    m1r.add_argument("--max-frames", type=int, default=None, help="Stop after N frames")
+
     for cmd, day in STUB_COMMANDS.items():
         subparsers.add_parser(cmd, help=f"Not implemented yet (Day {day})")
 
@@ -178,6 +192,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return m1_demo_command(
             source_spec=args.source,
+            cfg=cfg,
+            show=args.show,
+            deterministic=args.deterministic,
+            max_frames=args.max_frames,
+        )
+
+    if args.command == "m1-run":
+        from sova.m1_perception.module import m1_run_command
+
+        return m1_run_command(
+            video=args.video,
+            out_path=args.out,
             cfg=cfg,
             show=args.show,
             deterministic=args.deterministic,

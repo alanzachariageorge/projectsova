@@ -23,6 +23,7 @@ M1 and M2 never depend on each other.
 - Cross-platform: pathlib, no bash-only scripts. Everything runs as: python -m sova <command>.
 - Each module is a package with module.py as its public entry. Modules import each other only through types.py.
 - M5 UART frames (`$SOVA,<seq>,<code>*<CS>\n` / `$ACK,<seq>,<code>*<CS>\n`) are verified strictly against `tests/golden/protocol_vectors.json`; Day 14 ESP32 firmware must reuse the same vectors.
+- M1 feeds filtered detections directly into Ultralytics `BYTETracker` (not `model.track()`); `configs/bytetrack.yaml` defaults are overridden by `config.m1.conf` and `config.m1.tracker`.
 
 ## Working agreement
 - Session start: read docs/PROJECT_STATE.md and docs/INTERFACES.md. Work only on the scope of the day's prompt.

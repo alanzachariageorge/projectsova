@@ -1,0 +1,19 @@
+# SOVA ByteTrack defaults (derived from Ultralytics 8.4.249 bytetrack.yaml)
+#
+# Runtime overrides applied by sova.m1_perception.tracker:
+#   - track_buffer and match_thresh are set from config.m1.tracker
+#   - track_high_thresh and new_track_thresh are set from config.m1.conf (default 0.40)
+#   - When config.m1.tracker.use_low_conf is false (default), detections below
+#     config.m1.conf are discarded BEFORE tracking so ByteTrack's second-stage
+#     low-confidence association receives no boxes.
+#   - When config.m1.tracker.use_low_conf is true, detection runs down to
+#     track_low_thresh (0.1) so ByteTrack's second association can use low-score
+#     boxes (Day 17 experiment).
+
+tracker_type: bytetrack
+track_high_thresh: 0.25   # overridden by config.m1.conf at runtime
+track_low_thresh: 0.1     # second-stage low-score threshold (used only when use_low_conf=true)
+new_track_thresh: 0.25    # overridden by config.m1.conf at runtime
+track_buffer: 30          # overridden by config.m1.tracker.track_buffer at runtime
+match_thresh: 0.8         # overridden by config.m1.tracker.match_thresh at runtime
+fuse_score: True          # fuse detection score with IoU cost in first-stage association

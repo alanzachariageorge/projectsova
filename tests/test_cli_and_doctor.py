@@ -26,6 +26,7 @@ def test_implemented_commands_not_stubs() -> None:
     assert "replay" not in STUB_COMMANDS
     assert "output-test" not in STUB_COMMANDS
     assert "m1-demo" not in STUB_COMMANDS
+    assert "m1-run" not in STUB_COMMANDS
 
 
 def test_doctor_runs_without_crashing(monkeypatch: pytest.MonkeyPatch) -> None:
