@@ -7,7 +7,6 @@ import sys
 from typing import Sequence
 
 STUB_COMMANDS: dict[str, int] = {
-    "m1-demo": 4,
     "m1-run": 5,
     "m2-demo": 6,
     "calibrate": 8,
@@ -84,6 +83,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     out.add_argument("--port", default=None, help="Serial port override (default: config m5.port)")
     out.add_argument("--headless", action="store_true", help="Skip OpenCV virtual LED window")
+
+    m1d = subparsers.add_parser("m1-demo", help="Run M1 YOLOv8n vehicle detection demo")
+    m1d.add_argument("--source", required=True, help="Camera index, video path, or stream URL")
+    m1d.add_argument("--show", action="store_true", help="Show OpenCV detection HUD window")
+    m1d.add_argument(
+        "--deterministic",
+        action="store_true",
+        help="Read every frame as fast as possible (no realtime pacing)",
+    )
+    m1d.add_argument("--max-frames", type=int, default=None, help="Stop after N frames")
 
     for cmd, day in STUB_COMMANDS.items():
         subparsers.add_parser(cmd, help=f"Not implemented yet (Day {day})")
@@ -162,6 +171,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             hold_s=args.hold,
             port=args.port,
             headless=args.headless,
+        )
+
+    if args.command == "m1-demo":
+        from sova.m1_perception.detector import m1_demo_command
+
+        return m1_demo_command(
+            source_spec=args.source,
+            cfg=cfg,
+            show=args.show,
+            deterministic=args.deterministic,
+            max_frames=args.max_frames,
         )
 
     parser.print_help()
