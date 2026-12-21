@@ -324,3 +324,19 @@ def test_fit_boundary_gates_low_ufld_loc_prob() -> None:
         )
         is not None
     )
+
+
+def test_ego_region_surface_check_rejects_blue_shirt_and_dark_helmet() -> None:
+    from sova.m2_lane.geometry import is_ego_region_road_like
+
+    cfg = load_config().m2
+    poly = np.array([[320, 680], [500, 380], [780, 380], [960, 680]], dtype=np.float32)
+
+    asphalt = np.full((720, 1280, 3), (125, 125, 128), dtype=np.uint8)
+    assert is_ego_region_road_like(asphalt, poly, cfg) is True
+
+    blue_shirt = np.full((720, 1280, 3), (220, 120, 30), dtype=np.uint8)
+    assert is_ego_region_road_like(blue_shirt, poly, cfg) is False
+
+    dark_helmet = np.full((720, 1280, 3), (20, 20, 22), dtype=np.uint8)
+    assert is_ego_region_road_like(dark_helmet, poly, cfg) is False

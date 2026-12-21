@@ -54,6 +54,7 @@ m2:
     max_conf: 0.45
   hybrid:
     ufld_stride: 3
+    async_max_age_s: 1.5
   geometry:
     min_points: 5
     min_y_span_frac: 0.10
@@ -71,6 +72,8 @@ m2:
     max_zigzag_flips: 2
     dup_merge_px: 60.0
     cross_check_top_frac: 0.50
+    ego_max_mean_sat: 65.0
+    ego_max_dark_frac: 0.45
     ema_alpha: 0.35
     scene_change_px: 120.0
     hold_decay: 0.85

@@ -233,7 +233,7 @@ class FileSource(FrameSource):
         if self._props.frame_count is not None:
             target = min(target, self._props.frame_count)
         gap = target - self._frame_idx
-        if gap <= 12:
+        if gap <= 60:
             for _ in range(gap):
                 if not self._cap.grab():
                     break

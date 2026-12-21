@@ -72,14 +72,27 @@ and supports `config.m2.backend` values:
   CIE-Lab road-edge detection (`src/sova/m2_lane/road_edge.py`) when fewer than
   2 painted markings are found.
 - `hybrid`: runs strided `UFLDv2Backend` Direct ROI every
-  `config.m2.hybrid.ufld_stride` frames (default `3`), merging classical
-  markings + road edges on intermediate frames and whenever UFLD finds fewer
-  than 2 candidate lanes (~2.5–3× faster on CPU; benchmarked in
-  `docs/M2_REF_BENCHMARK.md`).
+  `config.m2.hybrid.ufld_stride` frames (default `3`), holding smooth UFLD
+  geometry on intermediate frames (eliminating flicker) and falling back to
+  classical markings + road edges when UFLD has no fresh valid 2-lane result.
+  Interactive (non-deterministic) `m2-demo` runs UFLD-v2 inside a single-slot
+  daemon background thread (`AsyncUFLDWorker`) so display playback stays smooth
+  at ~`34 FPS` (`p95 = 41.78 ms`) with zero 500 ms stalls.
 - `auto`: selects `hybrid` if UFLD-v2 weights load, else falls back to
   `classical`. If `UFLDv2Backend.detect()` raises at runtime in `auto`/`hybrid`
   mode, M2 logs a warning, switches permanently to `classical` for the rest of
   the session, and processes the current frame with classical + road edges.
+
+### Road-Surface Validation (`is_ego_region_road_like` in `geometry.py`)
+
+Before accepting any candidate `EGO` polygon (from UFLD, classical markings, or
+road edges), M2 samples HSV saturation and brightness inside the polygon:
+- rejects if `mean(S) > m2.geometry.ego_max_mean_sat` (`65.0`; catches coloured
+  shirts/grass — e.g. `video2 f=3572` blue shirt has `S=132.0` vs asphalt `~40–42`),
+- rejects if `frac(V < 50) > m2.geometry.ego_max_dark_frac` (`0.45`; catches dark
+  helmet/dashboard occlusion).
+Rejected candidates fall back cleanly to the synthetic corridor (`synthetic=True`,
+`lane_conf <= m2.synthetic.max_conf`).
 
 `detect_road_edges()` (`src/sova/m2_lane/road_edge.py`, adapted from
 `amalh918/SOVA.git`) segments the drivable asphalt component from a lower-center

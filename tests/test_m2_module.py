@@ -135,7 +135,32 @@ def test_hybrid_stride_calls_ufld_every_n_frames() -> None:
     outs = [m2.process(_packet(i, i * 0.033)) for i in range(6)]
     assert all(o.ok for o in outs)
     assert ufld_stub.calls == 2  # frames 0 and 3
-    assert cls_stub.calls == 4   # frames 1, 2, 4, 5
+    # Intermediate frames hold smooth UFLD geometry instead of flickering to classical.
+    assert cls_stub.calls == 0
     assert outs[0].backend == "hybrid:ufld"
-    assert outs[1].backend == "hybrid:classical"
+    assert outs[1].backend == "hybrid:ufld_hold"
     assert outs[3].backend == "hybrid:ufld"
+
+
+def test_async_ufld_mode_is_non_blocking() -> None:
+    import time as _time
+
+    class _SlowUFLD:
+        backend_name = "ufld_v2"
+
+        def detect(self, image_bgr: np.ndarray) -> RawLanes:
+            _time.sleep(0.25)
+            return _sample_raw("ufld_v2")
+
+    cfg = load_config(overrides=["m2.backend=hybrid"])
+    m2 = LaneUnderstanding(cfg, ufld_backend=_SlowUFLD(), classical_backend=_StubBackend("classical"))
+    assert m2.enable_async_ufld() is True
+    try:
+        t0 = _time.perf_counter()
+        out = m2.process(_packet(0, 0.0))
+        dt_ms = (_time.perf_counter() - t0) * 1000.0
+        assert out.ok is True
+        # Display thread must NOT block on the 250 ms background UFLD worker.
+        assert dt_ms < 120.0
+    finally:
+        m2.close()

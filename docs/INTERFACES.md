@@ -107,6 +107,7 @@ Rules:
         max_conf: 0.45
       hybrid:
         ufld_stride: 3
+        async_max_age_s: 1.5
       geometry:
         min_points: 5
         min_y_span_frac: 0.10
@@ -124,6 +125,8 @@ Rules:
         max_zigzag_flips: 2
         dup_merge_px: 60.0
         cross_check_top_frac: 0.50
+        ego_max_mean_sat: 65.0
+        ego_max_dark_frac: 0.45
         ema_alpha: 0.35
         scene_change_px: 120.0
         hold_decay: 0.85
@@ -213,4 +216,4 @@ Rules:
 - 2026-12-20 (Day 4, tag `day04`): No changes to v1 enums, data types, UART protocol, or default config keys. Implemented M1 detection (`src/sova/m1_perception/detector.py`: `VehicleDetector`, `model.names` class resolution, xyxy clipping, optional far-ROI upscale + class-aware NMS merge, `draw_detections` overlay, `m1_demo_command`); CLI `m1-demo` is active; added `tools/benchmark_m1.py` and `tools/export_onnx.py`.
 - 2026-12-20 (Day 5, tag `day05`): No changes to v1 enums, data types, UART protocol, or default config keys. Implemented M1 tracking (`configs/bytetrack.yaml`, `src/sova/m1_perception/tracker.py`: `VehicleTracker` wrapping Ultralytics `BYTETracker`, `src/sova/m1_perception/module.py`: `VehiclePerception.process() -> M1Output`, `draw_tracks`, `m1_run_command`); CLI `m1-run` is active; added `tools/m1_stats.py` and `docs/ARCHITECTURE.md`.
 - 2026-12-21 (Day 6, tag `day06`): No changes to v1 enums, data types, UART protocol, or default config keys. Vendored inference-only UFLD-v2 (`third_party/ufld_v2/`, MIT, commit `c903880678454dfd9b55a63022368db05c00bc6d`); implemented `src/sova/m2_lane/ufld_backend.py` (`UFLDv2Config`, internal `RawLanes`, `to_original_coords`, `to_network_coords`, `pred2coords_raw`, `UFLDv2Backend`, `draw_raw_lanes`, `m2_demo_command`); CLI `m2-demo --backend ufld` is active (classical/auto deferred to Day 7). Added `docs/M2_UFLD_ASSESSMENT.md` and `docs/figures/m2_ufld/`.
-- 2026-12-21 (Day 7, tag `day07`): No changes to v1 enums, data types, or UART protocol. Added `m2.{ufld_roi,road_edge,hybrid,geometry,synthetic,confidence,classical}` keys to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Finished M2 after benchmarking all 5 methods from `amalh918/SOVA.git` (`docs/M2_REF_BENCHMARK.md`): added Direct-ROI support in `ufld_backend.py`, integrated Lab road-edge detection with saturation seed guard (`road_edge.py`), `loc_prob` + zigzag + RANSAC + duplicate/crossing filters (`geometry.py`), and `hybrid` strided mode (`module.py`, `auto` -> `hybrid`, fallback to `classical`). CLI `m2-demo` defaults to `--backend auto` with 1x wall-clock pacing (`--speed`).
+- 2026-12-21 (Day 7, tag `day07`): No changes to v1 enums, data types, or UART protocol. Added `m2.{ufld_roi,road_edge,hybrid,geometry,synthetic,confidence,classical}` keys (incl. `async_max_age_s`, `ego_max_mean_sat`, `ego_max_dark_frac`) to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Finished M2 with non-blocking `AsyncUFLDWorker` in interactive `m2-demo`, anti-flicker hybrid holding, and HSV road-surface validation rejecting coloured/dark occlusions.

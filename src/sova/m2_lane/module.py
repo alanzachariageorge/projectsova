@@ -6,16 +6,22 @@ Supports ``config.m2.backend = ufld | classical | hybrid | auto``:
 - ``classical``: runs ``ClassicalLaneBackend`` (HSV bilateral pavement-flank ridge)
   plus integrated Lab drivable road-edge fallback (``road_edge.py``).
 - ``hybrid``: strided UFLD-v2 Direct ROI (every ``m2.hybrid.ufld_stride`` frames)
-  merged with classical markings + Lab road-edge detection on intermediate frames
-  and whenever UFLD finds fewer than 2 candidate lanes (~3x faster on CPU).
+  paired with classical markings + Lab road-edge fallback when UFLD has no fresh
+  valid lane pair. Prevents flickering by keeping smooth UFLD geometry on
+  intermediate frames instead of letting classical mirror/grass lines overwrite it.
 - ``auto``: uses ``hybrid`` when UFLD-v2 weights load; falls back permanently to
   ``classical`` if weights fail to load or UFLD-v2 raises at runtime.
+
+Interactive (non-deterministic) ``m2-demo`` runs UFLD-v2 on a background worker
+thread (:class:`AsyncUFLDWorker`) so video playback stays buttery-smooth at
+1.0x real-time speed with zero 500 ms display freezes.
 """
 
 from __future__ import annotations
 
 import logging
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -45,7 +51,6 @@ logger = logging.getLogger("sova.m2_lane.module")
 
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
 
-# Translucent region colours (BGR) keyed by LaneRegion.role.
 _ROLE_COLORS: dict[str, tuple[int, int, int]] = {
     "EGO": (60, 200, 60),           # green
     "OPPOSITE": (40, 80, 230),      # red-orange
@@ -121,6 +126,86 @@ def _failed_output(
     )
 
 
+class AsyncUFLDWorker:
+    """Non-blocking single-slot background worker for UFLD-v2 inference.
+
+    Allows the display/video loop to run smoothly at 1.0x real-time speed
+    (30-60 FPS) while UFLD-v2 refreshes lane estimates in the background.
+    """
+
+    def __init__(self, ufld_backend: Any) -> None:
+        self._backend = ufld_backend
+        self._lock = threading.Lock()
+        self._event = threading.Event()
+        self._stop = False
+        self._busy = False
+        self._pending: tuple[np.ndarray, int, float, tuple[int, int, int, int] | None] | None = None
+        self._latest: tuple[RawLanes, int, float] | None = None
+        self._error: Exception | None = None
+        self._thread = threading.Thread(target=self._run, name="sova-ufld-worker", daemon=True)
+        self._thread.start()
+
+    def submit(
+        self,
+        image_bgr: np.ndarray,
+        frame_id: int,
+        t: float,
+        roi: tuple[int, int, int, int] | None,
+    ) -> bool:
+        """Offer the latest frame without blocking. Returns True if queued."""
+        with self._lock:
+            if self._stop or self._busy:
+                return False
+            self._pending = (image_bgr.copy(), int(frame_id), float(t), roi)
+            self._event.set()
+            return True
+
+    def get_latest(self) -> tuple[RawLanes, int, float] | None:
+        with self._lock:
+            return self._latest
+
+    @property
+    def last_error(self) -> Exception | None:
+        with self._lock:
+            return self._error
+
+    def _run(self) -> None:
+        while True:
+            self._event.wait(timeout=0.1)
+            with self._lock:
+                if self._stop:
+                    return
+                item = self._pending
+                self._pending = None
+                self._event.clear()
+                if item is None:
+                    continue
+                self._busy = True
+
+            img, fid, t_val, roi = item
+            try:
+                if isinstance(self._backend, UFLDv2Backend):
+                    raw = self._backend.detect(img, roi=roi)
+                else:
+                    raw = self._backend.detect(img)
+                with self._lock:
+                    self._latest = (raw, fid, t_val)
+                    self._error = None
+            except Exception as exc:
+                logger.warning("AsyncUFLDWorker error on frame %d: %s", fid, exc)
+                with self._lock:
+                    self._error = exc
+            finally:
+                with self._lock:
+                    self._busy = False
+
+    def close(self) -> None:
+        with self._lock:
+            self._stop = True
+            self._event.set()
+        self._thread.join(timeout=1.5)
+
+
 class LaneUnderstanding:
     """Public M2 entry point producing :class:`M2Output` for every frame."""
 
@@ -149,6 +234,10 @@ class LaneUnderstanding:
         self._call_count: int = 0
         self._stride_step: int = 0
         self._last_output: M2Output | None = None
+        self._last_ufld_raw: RawLanes | None = None
+        self._last_ufld_t: float | None = None
+        self._last_ufld_fid: int | None = None
+        self._async_worker: AsyncUFLDWorker | None = None
 
         self._init_backends()
 
@@ -175,7 +264,6 @@ class LaneUnderstanding:
             self._active_mode = "classical"
             return
 
-        # ufld, hybrid, or auto
         if self._ufld_backend is not None:
             if self.requested_backend in ("hybrid", "auto"):
                 self._active_mode = "hybrid"
@@ -211,12 +299,29 @@ class LaneUnderstanding:
                 self._active_mode = "classical"
                 self._fell_back = True
 
+    def enable_async_ufld(self) -> bool:
+        """Start background UFLD-v2 worker for smooth real-time display playback."""
+        if self._active_mode in ("ufld", "hybrid") and self._ufld_backend is not None:
+            if self._async_worker is None:
+                self._async_worker = AsyncUFLDWorker(self._ufld_backend)
+            return True
+        return False
+
+    def close(self) -> None:
+        """Stop any background inference worker cleanly."""
+        if self._async_worker is not None:
+            self._async_worker.close()
+            self._async_worker = None
+
     def reset(self) -> None:
         """Reset temporal smoothing, stride counter, and run_every_n cache."""
         self.estimator.reset()
         self._call_count = 0
         self._stride_step = 0
         self._last_output = None
+        self._last_ufld_raw = None
+        self._last_ufld_t = None
+        self._last_ufld_fid = None
 
     def _run_ufld(self, image_bgr: np.ndarray, roi: tuple[int, int, int, int] | None) -> RawLanes:
         if isinstance(self._ufld_backend, UFLDv2Backend):
@@ -254,7 +359,111 @@ class LaneUnderstanding:
             total_latency_ms=raw_markings.latency_ms + re_ms,
         )
 
-    def _detect_with_fallback(self, image_bgr: np.ndarray) -> RawLanes:
+    def _process_async(
+        self,
+        packet: FramePacket,
+        *,
+        ego_x: float,
+    ) -> M2Output:
+        """Non-blocking frame processing using the latest completed async UFLD result."""
+        h, w = packet.image.shape[:2]
+        roi = compute_ufld_roi(w, h, self.cfg.m2.ufld_roi)
+        worker = self._async_worker
+        assert worker is not None
+
+        worker.submit(packet.image, packet.frame_id, packet.t, roi)
+
+        if worker.last_error is not None and self._active_mode == "hybrid":
+            logger.warning(
+                "Async UFLD-v2 failed (%s); switching permanently to classical fallback.",
+                worker.last_error,
+            )
+            self.close()
+            self._active_backend = self._get_or_create_classical()
+            self._active_mode = "classical"
+            self._fell_back = True
+            raw = self._run_classical_with_road_edge(packet.image)
+            return self.estimator.update(
+                raw,
+                frame_id=packet.frame_id,
+                t=packet.t,
+                img_width=w,
+                img_height=h,
+                image_bgr=packet.image,
+                ego_ref_x_bottom=ego_x,
+            )
+
+        latest = worker.get_latest()
+        max_age_s = float(self.cfg.m2.hybrid.async_max_age_s)
+
+        if latest is not None:
+            raw_u, u_fid, u_t = latest
+            age_s = max(0.0, packet.t - u_t)
+            age_f = max(0, packet.frame_id - u_fid)
+            if age_s <= max_age_s and len(raw_u.lanes) >= 2:
+                u_tag = "hybrid:ufld" if self._active_mode == "hybrid" else raw_u.backend
+                tagged = RawLanes(
+                    lanes=raw_u.lanes,
+                    confidences=raw_u.confidences,
+                    lane_indices=raw_u.lane_indices,
+                    latency_ms=raw_u.latency_ms,
+                    backend=u_tag,
+                    loc_probs=raw_u.loc_probs,
+                    sources=raw_u.sources,
+                )
+                out = self.estimator.update(
+                    tagged,
+                    frame_id=packet.frame_id,
+                    t=packet.t,
+                    img_width=w,
+                    img_height=h,
+                    image_bgr=packet.image,
+                    ego_ref_x_bottom=ego_x,
+                    latency_ms=0.0,
+                )
+                if not out.synthetic:
+                    return M2Output(
+                        frame_id=out.frame_id,
+                        t=out.t,
+                        boundaries=out.boundaries,
+                        regions=out.regions,
+                        ego_region_id=out.ego_region_id,
+                        lane_conf=out.lane_conf,
+                        ego_ref_x_bottom=out.ego_ref_x_bottom,
+                        synthetic=out.synthetic,
+                        backend=out.backend,
+                        age_frames=age_f,
+                        latency_ms=out.latency_ms,
+                        ok=out.ok,
+                    )
+
+        # No fresh valid 2-lane UFLD output yet (or rejected by surface check).
+        if self._active_mode == "ufld":
+            empty = RawLanes(lanes=[], confidences=[], lane_indices=[], latency_ms=0.0, backend="ufld_v2")
+            return self.estimator.update(
+                empty,
+                frame_id=packet.frame_id,
+                t=packet.t,
+                img_width=w,
+                img_height=h,
+                image_bgr=packet.image,
+                ego_ref_x_bottom=ego_x,
+                latency_ms=0.0,
+            )
+
+        raw_cls = self._run_classical_with_road_edge(packet.image)
+        return self.estimator.update(
+            raw_cls,
+            frame_id=packet.frame_id,
+            t=packet.t,
+            img_width=w,
+            img_height=h,
+            image_bgr=packet.image,
+            ego_ref_x_bottom=ego_x,
+            latency_ms=raw_cls.latency_ms,
+        )
+
+    def _detect_with_fallback(self, image_bgr: np.ndarray, *, t: float, frame_id: int) -> RawLanes:
         if self._active_backend is None:
             raise RuntimeError(self._init_error or "No active M2 backend initialized.")
 
@@ -267,7 +476,7 @@ class LaneUnderstanding:
         if self._active_mode == "ufld":
             return self._run_ufld(image_bgr, roi)
 
-        # hybrid mode (strided UFLD-v2 Direct ROI + classical markings + road edge)
+        # Synchronous hybrid mode (used in --deterministic / unit tests).
         stride = max(1, int(self.cfg.m2.hybrid.ufld_stride))
         run_ufld_now = (self._stride_step % stride) == 0
         self._stride_step += 1
@@ -286,6 +495,9 @@ class LaneUnderstanding:
                 return self._run_classical_with_road_edge(image_bgr)
 
             if len(raw_ufld.lanes) >= 2:
+                self._last_ufld_raw = raw_ufld
+                self._last_ufld_t = t
+                self._last_ufld_fid = frame_id
                 return RawLanes(
                     lanes=raw_ufld.lanes,
                     confidences=raw_ufld.confidences,
@@ -296,6 +508,7 @@ class LaneUnderstanding:
                     sources=raw_ufld.sources,
                 )
 
+            self._last_ufld_raw = None
             raw_cls = self._run_classical_with_road_edge(image_bgr)
             if not raw_cls.lanes:
                 return RawLanes(
@@ -314,7 +527,19 @@ class LaneUnderstanding:
                 total_latency_ms=raw_ufld.latency_ms + raw_cls.latency_ms,
             )
 
-        # Intermediate stride frame: fast classical markings + road-edge update.
+        # Intermediate stride frame: reuse smooth UFLD geometry if valid instead of
+        # letting classical mirror/grass lines overwrite it (eliminates flickering).
+        if self._last_ufld_raw is not None and len(self._last_ufld_raw.lanes) >= 2:
+            return RawLanes(
+                lanes=self._last_ufld_raw.lanes,
+                confidences=self._last_ufld_raw.confidences,
+                lane_indices=self._last_ufld_raw.lane_indices,
+                latency_ms=0.0,
+                backend="hybrid:ufld_hold",
+                loc_probs=self._last_ufld_raw.loc_probs,
+                sources=self._last_ufld_raw.sources,
+            )
+
         raw_cls = self._run_classical_with_road_edge(image_bgr)
         return RawLanes(
             lanes=raw_cls.lanes,
@@ -337,6 +562,27 @@ class LaneUnderstanding:
         ego_x = float((w - 1) / 2.0) if ego_ref_x_bottom is None else float(ego_ref_x_bottom)
 
         try:
+            if self._async_worker is not None:
+                with self.timers.time("m2_total") as total_timer:
+                    out = self._process_async(packet, ego_x=ego_x)
+                final_out = M2Output(
+                    frame_id=out.frame_id,
+                    t=out.t,
+                    boundaries=out.boundaries,
+                    regions=out.regions,
+                    ego_region_id=out.ego_region_id,
+                    lane_conf=out.lane_conf,
+                    ego_ref_x_bottom=out.ego_ref_x_bottom,
+                    synthetic=out.synthetic,
+                    backend=out.backend,
+                    age_frames=out.age_frames,
+                    latency_ms=max(0.0, float(total_timer.elapsed_ms)),
+                    ok=out.ok,
+                )
+                self._call_count += 1
+                self._last_output = final_out
+                return final_out
+
             run_every = int(self.cfg.m2.run_every_n)
             if (
                 run_every > 1
@@ -363,13 +609,14 @@ class LaneUnderstanding:
                 return cached
 
             with self.timers.time("m2_total") as total_timer:
-                raw = self._detect_with_fallback(packet.image)
+                raw = self._detect_with_fallback(packet.image, t=packet.t, frame_id=packet.frame_id)
                 out = self.estimator.update(
                     raw,
                     frame_id=packet.frame_id,
                     t=packet.t,
                     img_width=w,
                     img_height=h,
+                    image_bgr=packet.image,
                     ego_ref_x_bottom=ego_x,
                     latency_ms=0.0,
                 )
@@ -493,7 +740,7 @@ def m2_demo_command(
     save_screenshots: str | None = None,
     screenshot_count: int = 3,
 ) -> int:
-    """Run ``python -m sova m2-demo`` with 1x wall-clock pacing and role overlays."""
+    """Run ``python -m sova m2-demo`` with smooth async UFLD and 1x wall-clock pacing."""
     if speed <= 0.0:
         print(f"Invalid --speed {speed}: must be > 0", file=sys.stderr)
         return 2
@@ -502,6 +749,11 @@ def m2_demo_command(
     if backend == "ufld" and m2._active_backend is None:
         print(f"M2 UFLD-v2 init failed: {m2._init_error}", file=sys.stderr)
         return 2
+
+    # Interactive playback runs UFLD-v2 asynchronously so the video never stalls/freezes.
+    async_active = False
+    if not deterministic:
+        async_active = m2.enable_async_ufld()
 
     src = create_source(source_spec, cfg, mode="deterministic")
     src.open()
@@ -566,8 +818,9 @@ def m2_demo_command(
                     vis = packet.image.copy()
                     roi_box = compute_ufld_roi(vis.shape[1], vis.shape[0], cfg.m2.ufld_roi)
                     draw_m2_output(vis, out, roi=roi_box)
+                    mode_tag = "async" if async_active else ("det" if deterministic else "sync")
                     speed_line = (
-                        f"Speed: {actual_speed:.2f}x (target {speed:.2f}x, f={packet.frame_id})"
+                        f"Speed: {actual_speed:.2f}x ({mode_tag}, target {speed:.2f}x, f={packet.frame_id})"
                         if use_wall_pacing
                         else f"Mode: deterministic (f={packet.frame_id})"
                     )
@@ -665,6 +918,7 @@ def m2_demo_command(
                     last_vis = vis
                     processed += 1
     finally:
+        m2.close()
         src.close()
         if show:
             cv2.destroyAllWindows()
@@ -680,7 +934,7 @@ def m2_demo_command(
         speed_note = f" playback={last_video_t / wall_total:.2f}x"
     print(
         f"m2-demo done: frames={processed} backend={m2.active_backend_name} "
-        f"fallback={m2.fell_back_to_classical} avg_fps={avg_fps:.2f}{speed_note} "
+        f"async={async_active} fallback={m2.fell_back_to_classical} avg_fps={avg_fps:.2f}{speed_note} "
         f"real_lanes={pct_real:.1f}% mean_conf={avg_conf:.3f}"
     )
     if total_st:

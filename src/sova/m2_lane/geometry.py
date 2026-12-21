@@ -19,6 +19,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 
 from sova.config import M2Config
@@ -328,6 +329,51 @@ def _sample_poly_points(
     return np.stack([xs, ys], axis=1).astype(np.float32)
 
 
+def is_ego_region_road_like(
+    image_bgr: np.ndarray | None,
+    polygon: np.ndarray,
+    cfg: M2Config,
+) -> bool:
+    """Reject candidate EGO polygons occluded by coloured cloth, grass, or dark plastic.
+
+    Measured on real clips: asphalt road interior has mean HSV saturation
+    ~40-42 and near-zero dark pixels, while a blue shirt occluding the road
+    band (`video2 f=3572`) has mean saturation 132.
+    """
+    if image_bgr is None or polygon.shape[0] < 3:
+        return True
+    h, w = image_bgr.shape[:2]
+    pts = np.round(polygon).astype(np.int32)
+    x1 = max(0, int(np.min(pts[:, 0])))
+    x2 = min(w, int(np.max(pts[:, 0])) + 1)
+    y1 = max(0, int(np.min(pts[:, 1])))
+    y2 = min(h, int(np.max(pts[:, 1])) + 1)
+    if (x2 - x1) < 12 or (y2 - y1) < 12:
+        return True
+
+    crop = image_bgr[y1:y2, x1:x2]
+    # Shift polygon into crop coordinates and inset slightly to avoid lane paint.
+    local_poly = pts - np.array([[x1, y1]], dtype=np.int32)
+    mask = np.zeros((y2 - y1, x2 - x1), dtype=np.uint8)
+    cv2.fillPoly(mask, [local_poly], 255)
+    # Sample at half/quarter resolution when large for sub-millisecond cost.
+    cw, ch = x2 - x1, y2 - y1
+    if cw > 160 or ch > 160:
+        crop = cv2.resize(crop, (max(16, cw // 4), max(16, ch // 4)), interpolation=cv2.INTER_AREA)
+        mask = cv2.resize(mask, (crop.shape[1], crop.shape[0]), interpolation=cv2.INTER_NEAREST)
+    sel = mask > 0
+    if int(np.sum(sel)) < 25:
+        return True
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    s_vals = hsv[:, :, 1][sel]
+    v_vals = hsv[:, :, 2][sel]
+    if float(np.mean(s_vals)) > float(cfg.geometry.ego_max_mean_sat):
+        return False
+    if float(np.mean(v_vals < 50)) > float(cfg.geometry.ego_max_dark_frac):
+        return False
+    return True
+
+
 def build_regions_with_roles(
     boundaries: list[LaneBoundary],
     *,
@@ -552,6 +598,7 @@ class LaneStructureEstimator:
         t: float,
         img_width: int,
         img_height: int,
+        image_bgr: np.ndarray | None = None,
         ego_ref_x_bottom: float | None = None,
         latency_ms: float | None = None,
     ) -> M2Output:
@@ -657,6 +704,36 @@ class LaneStructureEstimator:
                 traffic_side=self.traffic_side,
                 cfg=self.cfg,
             )
+
+            # Reject hallucinated lanes painted over strongly coloured cloth / dark helmet.
+            if (
+                ego_region_id is not None
+                and image_bgr is not None
+                and not is_ego_region_road_like(image_bgr, regions[ego_region_id].polygon, self.cfg)
+            ):
+                self.reset()
+                syn_bounds, syn_regions, syn_ego_id, syn_conf = build_synthetic_corridor(
+                    img_width=img_width,
+                    img_height=img_height,
+                    ego_ref_x_bottom=ego_x,
+                    cfg=self.cfg,
+                    n_real_boundaries=0,
+                    mean_exist_conf=0.0,
+                )
+                return M2Output(
+                    frame_id=frame_id,
+                    t=t,
+                    boundaries=syn_bounds,
+                    regions=syn_regions,
+                    ego_region_id=syn_ego_id,
+                    lane_conf=syn_conf,
+                    ego_ref_x_bottom=ego_x,
+                    synthetic=True,
+                    backend=raw_lanes.backend,
+                    age_frames=0,
+                    latency_ms=lat,
+                    ok=True,
+                )
 
             mean_exist = float(np.mean([b.conf for b in fitted]))
             mean_res = float(np.mean([b.residual_px for b in fitted]))

@@ -87,6 +87,7 @@ class M2RoadEdgeConfig:
 @dataclass(frozen=True)
 class M2HybridConfig:
     ufld_stride: int
+    async_max_age_s: float
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,8 @@ class M2GeometryConfig:
     max_zigzag_flips: int
     dup_merge_px: float
     cross_check_top_frac: float
+    ego_max_mean_sat: float
+    ego_max_dark_frac: float
     ema_alpha: float
     scene_change_px: float
     hold_decay: float
@@ -565,9 +568,10 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
     )
 
     hyb_d = _require_mapping(m2_d["hybrid"], "m2.hybrid")
-    _check_keys(hyb_d, {"ufld_stride"}, "m2.hybrid")
+    _check_keys(hyb_d, {"ufld_stride", "async_max_age_s"}, "m2.hybrid")
     m2_hybrid = M2HybridConfig(
-        ufld_stride=_as_int(hyb_d["ufld_stride"], "m2.hybrid.ufld_stride", min_value=1)
+        ufld_stride=_as_int(hyb_d["ufld_stride"], "m2.hybrid.ufld_stride", min_value=1),
+        async_max_age_s=_as_float(hyb_d["async_max_age_s"], "m2.hybrid.async_max_age_s", gt_zero=True),
     )
 
     geo_d = _require_mapping(m2_d["geometry"], "m2.geometry")
@@ -590,6 +594,8 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
             "max_zigzag_flips",
             "dup_merge_px",
             "cross_check_top_frac",
+            "ego_max_mean_sat",
+            "ego_max_dark_frac",
             "ema_alpha",
             "scene_change_px",
             "hold_decay",
@@ -634,6 +640,12 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
         dup_merge_px=_as_float(geo_d["dup_merge_px"], "m2.geometry.dup_merge_px", min_value=0.0),
         cross_check_top_frac=_as_float(
             geo_d["cross_check_top_frac"], "m2.geometry.cross_check_top_frac", min_value=0.0, max_value=1.0
+        ),
+        ego_max_mean_sat=_as_float(
+            geo_d["ego_max_mean_sat"], "m2.geometry.ego_max_mean_sat", min_value=0.0, max_value=255.0
+        ),
+        ego_max_dark_frac=_as_float(
+            geo_d["ego_max_dark_frac"], "m2.geometry.ego_max_dark_frac", min_value=0.0, max_value=1.0
         ),
         ema_alpha=_as_float(geo_d["ema_alpha"], "m2.geometry.ema_alpha", gt_zero=True, max_value=1.0),
         scene_change_px=_as_float(geo_d["scene_change_px"], "m2.geometry.scene_change_px", gt_zero=True),

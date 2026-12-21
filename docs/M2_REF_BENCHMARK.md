@@ -49,5 +49,5 @@
    - `video5 f=846`: `hybrid:ufld synth=False bounds=2 ego=0 conf=0.801` (clean left edge + centre line, truck ignored).
    - `video1 f=1685`: `hybrid:ufld synth=False bounds=2 ego=0 conf=0.776` (clean left edge + centre line).
    - `video3 f=8994`: `hybrid:ufld synth=False bounds=2 ego=0 conf=0.771` (clean left edge + centre line).
-   - `video2 f=3572`: `hybrid:ufld synth=False bounds=2 ego=0 conf=0.755` (**known false positive**: straight lines on rider's blue shirt — unobstructed camera mount required).
-   - `m2-demo --backend hybrid` (`video5`, 10 frames): `avg_fps=4.92`, `p50=18.60 ms`, `p95=526.26 ms`, `mean=203.41 ms`, `playback=0.79x` (`real_lanes=0.0%` on occluded opening frames `f=0..9`).
+   - `video2 f=3572`: **rejected** after adding `is_ego_region_road_like()` (`synth=True conf=0.075`; blue-shirt interior measured `S_mean=132.0` vs asphalt `39.9–42.4`).
+   - `m2-demo --backend auto --max-frames 60 --speed 1.0` (`video5`, `async=True`): **`avg_fps=34.16`, `mean=29.27 ms`, `p50=23.68 ms`, `p95=41.78 ms`, `playback=0.91x`** (eliminated the `p95=526.26 ms` synchronous stall).
