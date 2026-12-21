@@ -113,9 +113,9 @@ def build_parser() -> argparse.ArgumentParser:
     m2d.add_argument("--source", required=True, help="Camera index, video path, or stream URL")
     m2d.add_argument(
         "--backend",
-        choices=("ufld", "classical", "auto"),
+        choices=("ufld", "classical", "hybrid", "auto"),
         default="auto",
-        help="Lane backend: ufld, classical, or auto (default: auto)",
+        help="Lane backend: ufld, classical, hybrid, or auto (default: auto -> hybrid)",
     )
     m2d.add_argument("--show", action="store_true", help="Show OpenCV lane HUD window")
     m2d.add_argument(

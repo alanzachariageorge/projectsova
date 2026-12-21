@@ -80,17 +80,39 @@ Rules:
       history_len: 60
       tracker: {use_low_conf: false, track_buffer: 30, match_thresh: 0.8}
     m2:
-      backend: auto           # ufld | classical | auto
+      backend: auto           # ufld | classical | hybrid | auto
       weights: models/culane_res18.pth
       run_every_n: 1
       hold_frames: 10
       lane_conf_min: 0.5
+      ufld_roi:
+        enabled: true
+        x1_frac: 0.0
+        x2_frac: 1.0
+        top_y_frac: 0.35
+        bottom_y_frac: 0.71
+      road_edge:
+        enabled: true
+        proc_width: 320
+        roi_top_y_frac: 0.35
+        roi_bottom_y_frac: 0.78
+        seed_y1_frac: 0.70
+        seed_y2_frac: 0.90
+        seed_x1_frac: 0.40
+        seed_x2_frac: 0.60
+        seed_max_mean_sat: 55.0
+        lab_dist_thresh: 1.8
+        min_area_frac: 0.08
+        min_row_width_frac: 0.14
+        max_conf: 0.45
+      hybrid:
+        ufld_stride: 3
       geometry:
         min_points: 5
-        min_y_span_frac: 0.12
+        min_y_span_frac: 0.10
         resample_points: 20
-        ref_row_frac: 0.90
-        top_y_frac: 0.45
+        ref_row_frac: 0.70
+        top_y_frac: 0.35
         bottom_y_frac: 1.0
         ransac_iters: 40
         ransac_inlier_px: 8.0
@@ -98,8 +120,10 @@ Rules:
         max_raw_residual_px: 18.0
         min_abs_slope: 0.22
         max_chord_dev_frac: 0.08
+        min_ufld_loc_prob: 0.08
+        max_zigzag_flips: 2
         dup_merge_px: 60.0
-        cross_check_top_frac: 0.55
+        cross_check_top_frac: 0.50
         ema_alpha: 0.35
         scene_change_px: 120.0
         hold_decay: 0.85
@@ -189,4 +213,4 @@ Rules:
 - 2026-12-20 (Day 4, tag `day04`): No changes to v1 enums, data types, UART protocol, or default config keys. Implemented M1 detection (`src/sova/m1_perception/detector.py`: `VehicleDetector`, `model.names` class resolution, xyxy clipping, optional far-ROI upscale + class-aware NMS merge, `draw_detections` overlay, `m1_demo_command`); CLI `m1-demo` is active; added `tools/benchmark_m1.py` and `tools/export_onnx.py`.
 - 2026-12-20 (Day 5, tag `day05`): No changes to v1 enums, data types, UART protocol, or default config keys. Implemented M1 tracking (`configs/bytetrack.yaml`, `src/sova/m1_perception/tracker.py`: `VehicleTracker` wrapping Ultralytics `BYTETracker`, `src/sova/m1_perception/module.py`: `VehiclePerception.process() -> M1Output`, `draw_tracks`, `m1_run_command`); CLI `m1-run` is active; added `tools/m1_stats.py` and `docs/ARCHITECTURE.md`.
 - 2026-12-21 (Day 6, tag `day06`): No changes to v1 enums, data types, UART protocol, or default config keys. Vendored inference-only UFLD-v2 (`third_party/ufld_v2/`, MIT, commit `c903880678454dfd9b55a63022368db05c00bc6d`); implemented `src/sova/m2_lane/ufld_backend.py` (`UFLDv2Config`, internal `RawLanes`, `to_original_coords`, `to_network_coords`, `pred2coords_raw`, `UFLDv2Backend`, `draw_raw_lanes`, `m2_demo_command`); CLI `m2-demo --backend ufld` is active (classical/auto deferred to Day 7). Added `docs/M2_UFLD_ASSESSMENT.md` and `docs/figures/m2_ufld/`.
-- 2026-12-21 (Day 7, tag `day07`): No changes to v1 enums, data types, or UART protocol. Added `m2.{geometry,synthetic,confidence,classical}` keys to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Finished M2: `classical_backend.py` (`ClassicalLaneBackend`, HSV bilateral pavement-flank ridge + Hough), `geometry.py` (quadratic RANSAC, slope/curvature filtering, duplicate/crossing suppression, regions + `traffic_side` roles, synthetic corridor, EMA smoothing, hold-and-decay, monotonic `lane_conf`), `module.py` (`LaneUnderstanding.process() -> M2Output`, `auto` runtime fallback, `run_every_n`, `draw_m2_output`, updated `m2_demo_command` with 1x wall-clock frame-skipping via `FileSource.skip_to_frame` and `--speed`). CLI `m2-demo` defaults to `--backend auto`.
+- 2026-12-21 (Day 7, tag `day07`): No changes to v1 enums, data types, or UART protocol. Added `m2.{ufld_roi,road_edge,hybrid,geometry,synthetic,confidence,classical}` keys to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Finished M2 after benchmarking all 5 methods from `amalh918/SOVA.git` (`docs/M2_REF_BENCHMARK.md`): added Direct-ROI support in `ufld_backend.py`, integrated Lab road-edge detection with saturation seed guard (`road_edge.py`), `loc_prob` + zigzag + RANSAC + duplicate/crossing filters (`geometry.py`), and `hybrid` strided mode (`module.py`, `auto` -> `hybrid`, fallback to `classical`). CLI `m2-demo` defaults to `--backend auto` with 1x wall-clock pacing (`--speed`).

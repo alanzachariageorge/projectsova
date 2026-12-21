@@ -1,10 +1,15 @@
-"""M2 public module entry: LaneUnderstanding (UFLD-v2 + classical fallback).
+"""M2 public module entry: LaneUnderstanding (UFLD-v2 Direct-ROI + Classical + Road Edge).
 
-Supports ``config.m2.backend = ufld | classical | auto``:
-- ``ufld``: uses UFLD-v2 only; init/runtime failure yields ``ok=False``.
-- ``classical``: uses ``ClassicalLaneBackend`` only.
-- ``auto``: uses UFLD-v2 if weights load; falls back to classical if loading
-  fails or if UFLD-v2 raises at runtime (switching permanently for the session).
+Supports ``config.m2.backend = ufld | classical | hybrid | auto``:
+- ``ufld``: runs UFLD-v2 only (Direct ROI when ``m2.ufld_roi.enabled``); init or
+  runtime failure yields ``ok=False``.
+- ``classical``: runs ``ClassicalLaneBackend`` (HSV bilateral pavement-flank ridge)
+  plus integrated Lab drivable road-edge fallback (``road_edge.py``).
+- ``hybrid``: strided UFLD-v2 Direct ROI (every ``m2.hybrid.ufld_stride`` frames)
+  merged with classical markings + Lab road-edge detection on intermediate frames
+  and whenever UFLD finds fewer than 2 candidate lanes (~3x faster on CPU).
+- ``auto``: uses ``hybrid`` when UFLD-v2 weights load; falls back permanently to
+  ``classical`` if weights fail to load or UFLD-v2 raises at runtime.
 """
 
 from __future__ import annotations
@@ -18,10 +23,11 @@ from typing import Any
 import cv2
 import numpy as np
 
-from sova.config import SovaConfig
+from sova.config import M2UfldRoiConfig, SovaConfig
 from sova.io.sources import FileSource, create_source
 from sova.m2_lane.classical_backend import ClassicalLaneBackend
 from sova.m2_lane.geometry import LaneStructureEstimator
+from sova.m2_lane.road_edge import detect_road_edges
 from sova.m2_lane.ufld_backend import RawLanes, UFLDv2Backend
 from sova.pipeline.hud import (
     ACTION_PAUSE,
@@ -47,6 +53,49 @@ _ROLE_COLORS: dict[str, tuple[int, int, int]] = {
     "UNKNOWN": (140, 140, 140),     # grey
 }
 _SYNTHETIC_COLOR: tuple[int, int, int] = (0, 190, 230)  # amber/yellow
+
+
+def compute_ufld_roi(
+    width: int,
+    height: int,
+    roi_cfg: M2UfldRoiConfig,
+) -> tuple[int, int, int, int] | None:
+    """Compute pixel ``(x1, y1, x2, y2)`` Direct ROI box from fractional config."""
+    if not roi_cfg.enabled:
+        return None
+    x1 = int(np.clip(round(roi_cfg.x1_frac * width), 0, max(0, width - 2)))
+    x2 = int(np.clip(round(roi_cfg.x2_frac * width), x1 + 2, width))
+    y1 = int(np.clip(round(roi_cfg.top_y_frac * height), 0, max(0, height - 2)))
+    y2 = int(np.clip(round(roi_cfg.bottom_y_frac * height), y1 + 2, height))
+    return (x1, y1, x2, y2)
+
+
+def _merge_raw_lanes(
+    primary: RawLanes,
+    secondary: RawLanes,
+    *,
+    backend_label: str,
+    total_latency_ms: float,
+) -> RawLanes:
+    """Combine two RawLanes payloads preserving per-lane loc_probs and sources."""
+    p_loc = primary.loc_probs if primary.loc_probs is not None else [1.0] * len(primary.lanes)
+    s_loc = secondary.loc_probs if secondary.loc_probs is not None else [1.0] * len(secondary.lanes)
+    p_src = primary.sources if primary.sources is not None else [primary.backend] * len(primary.lanes)
+    s_src = secondary.sources if secondary.sources is not None else [secondary.backend] * len(secondary.lanes)
+
+    lanes = list(primary.lanes) + list(secondary.lanes)
+    confs = list(primary.confidences) + list(secondary.confidences)
+    locs = list(p_loc) + list(s_loc)
+    srcs = list(p_src) + list(s_src)
+    return RawLanes(
+        lanes=lanes,
+        confidences=confs,
+        lane_indices=list(range(len(lanes))),
+        latency_ms=max(0.0, float(total_latency_ms)),
+        backend=backend_label,
+        loc_probs=locs,
+        sources=srcs,
+    )
 
 
 def _failed_output(
@@ -85,7 +134,7 @@ class LaneUnderstanding:
     ) -> None:
         self.cfg = cfg
         self.requested_backend = (backend_override or cfg.m2.backend).strip().lower()
-        if self.requested_backend not in ("ufld", "classical", "auto"):
+        if self.requested_backend not in ("ufld", "classical", "hybrid", "auto"):
             raise ValueError(f"Unsupported M2 backend: {self.requested_backend!r}")
 
         self.timers = StageTimers()
@@ -98,12 +147,15 @@ class LaneUnderstanding:
         self._fell_back: bool = False
         self._init_error: str | None = None
         self._call_count: int = 0
+        self._stride_step: int = 0
         self._last_output: M2Output | None = None
 
         self._init_backends()
 
     @property
     def active_backend_name(self) -> str:
+        if self._active_mode == "hybrid":
+            return "hybrid"
         if self._active_backend is None:
             return self.requested_backend
         return str(getattr(self._active_backend, "backend_name", self._active_mode))
@@ -123,16 +175,26 @@ class LaneUnderstanding:
             self._active_mode = "classical"
             return
 
-        # ufld or auto
+        # ufld, hybrid, or auto
         if self._ufld_backend is not None:
-            self._active_backend = self._ufld_backend
-            self._active_mode = "ufld"
+            if self.requested_backend in ("hybrid", "auto"):
+                self._active_mode = "hybrid"
+                self._active_backend = self._ufld_backend
+                self._get_or_create_classical()
+            else:
+                self._active_mode = "ufld"
+                self._active_backend = self._ufld_backend
             return
 
         try:
             self._ufld_backend = UFLDv2Backend(self.cfg.m2.weights, device="auto")
-            self._active_backend = self._ufld_backend
-            self._active_mode = "ufld"
+            if self.requested_backend in ("hybrid", "auto"):
+                self._active_mode = "hybrid"
+                self._active_backend = self._ufld_backend
+                self._get_or_create_classical()
+            else:
+                self._active_mode = "ufld"
+                self._active_backend = self._ufld_backend
         except Exception as exc:
             if self.requested_backend == "ufld":
                 self._init_error = str(exc)
@@ -141,7 +203,8 @@ class LaneUnderstanding:
                 logger.error("M2 UFLD-v2 backend failed to initialize: %s", exc)
             else:
                 logger.warning(
-                    "M2 auto mode: UFLD-v2 unavailable (%s); using classical fallback.",
+                    "M2 %s mode: UFLD-v2 unavailable (%s); using classical fallback.",
+                    self.requested_backend,
                     exc,
                 )
                 self._active_backend = self._get_or_create_classical()
@@ -149,18 +212,69 @@ class LaneUnderstanding:
                 self._fell_back = True
 
     def reset(self) -> None:
-        """Reset temporal smoothing and run_every_n cache."""
+        """Reset temporal smoothing, stride counter, and run_every_n cache."""
         self.estimator.reset()
         self._call_count = 0
+        self._stride_step = 0
         self._last_output = None
+
+    def _run_ufld(self, image_bgr: np.ndarray, roi: tuple[int, int, int, int] | None) -> RawLanes:
+        if isinstance(self._ufld_backend, UFLDv2Backend):
+            return self._ufld_backend.detect(image_bgr, roi=roi)
+        return self._ufld_backend.detect(image_bgr)
+
+    def _run_classical_with_road_edge(self, image_bgr: np.ndarray) -> RawLanes:
+        cls_backend = self._get_or_create_classical()
+        raw_markings = cls_backend.detect(image_bgr)
+        if not self.cfg.m2.road_edge.enabled or len(raw_markings.lanes) >= 2:
+            return raw_markings
+        t0 = time.perf_counter()
+        re_res = detect_road_edges(image_bgr, self.cfg.m2.road_edge)
+        re_ms = (time.perf_counter() - t0) * 1000.0
+        if not re_res.lanes:
+            return raw_markings
+        re_raw = RawLanes(
+            lanes=re_res.lanes,
+            confidences=re_res.confidences,
+            lane_indices=list(range(len(re_res.lanes))),
+            latency_ms=re_ms,
+            backend="classical_road_edge",
+            loc_probs=[1.0] * len(re_res.lanes),
+            sources=["classical_road_edge"] * len(re_res.lanes),
+        )
+        label = (
+            f"{raw_markings.backend}+road_edge"
+            if raw_markings.lanes
+            else "classical_road_edge"
+        )
+        return _merge_raw_lanes(
+            raw_markings,
+            re_raw,
+            backend_label=label,
+            total_latency_ms=raw_markings.latency_ms + re_ms,
+        )
 
     def _detect_with_fallback(self, image_bgr: np.ndarray) -> RawLanes:
         if self._active_backend is None:
             raise RuntimeError(self._init_error or "No active M2 backend initialized.")
 
-        if self._active_mode == "ufld" and self.requested_backend == "auto":
+        h, w = image_bgr.shape[:2]
+        roi = compute_ufld_roi(w, h, self.cfg.m2.ufld_roi)
+
+        if self._active_mode == "classical":
+            return self._run_classical_with_road_edge(image_bgr)
+
+        if self._active_mode == "ufld":
+            return self._run_ufld(image_bgr, roi)
+
+        # hybrid mode (strided UFLD-v2 Direct ROI + classical markings + road edge)
+        stride = max(1, int(self.cfg.m2.hybrid.ufld_stride))
+        run_ufld_now = (self._stride_step % stride) == 0
+        self._stride_step += 1
+
+        if run_ufld_now:
             try:
-                return self._active_backend.detect(image_bgr)
+                raw_ufld = self._run_ufld(image_bgr, roi)
             except Exception as exc:
                 logger.warning(
                     "M2 UFLD-v2 raised at runtime (%s); switching to classical fallback for this session.",
@@ -169,9 +283,48 @@ class LaneUnderstanding:
                 self._active_backend = self._get_or_create_classical()
                 self._active_mode = "classical"
                 self._fell_back = True
-                return self._active_backend.detect(image_bgr)
+                return self._run_classical_with_road_edge(image_bgr)
 
-        return self._active_backend.detect(image_bgr)
+            if len(raw_ufld.lanes) >= 2:
+                return RawLanes(
+                    lanes=raw_ufld.lanes,
+                    confidences=raw_ufld.confidences,
+                    lane_indices=raw_ufld.lane_indices,
+                    latency_ms=raw_ufld.latency_ms,
+                    backend="hybrid:ufld",
+                    loc_probs=raw_ufld.loc_probs,
+                    sources=raw_ufld.sources,
+                )
+
+            raw_cls = self._run_classical_with_road_edge(image_bgr)
+            if not raw_cls.lanes:
+                return RawLanes(
+                    lanes=raw_ufld.lanes,
+                    confidences=raw_ufld.confidences,
+                    lane_indices=raw_ufld.lane_indices,
+                    latency_ms=raw_ufld.latency_ms + raw_cls.latency_ms,
+                    backend="hybrid:ufld",
+                    loc_probs=raw_ufld.loc_probs,
+                    sources=raw_ufld.sources,
+                )
+            return _merge_raw_lanes(
+                raw_ufld,
+                raw_cls,
+                backend_label="hybrid:ufld+classical" if raw_ufld.lanes else "hybrid:classical",
+                total_latency_ms=raw_ufld.latency_ms + raw_cls.latency_ms,
+            )
+
+        # Intermediate stride frame: fast classical markings + road-edge update.
+        raw_cls = self._run_classical_with_road_edge(image_bgr)
+        return RawLanes(
+            lanes=raw_cls.lanes,
+            confidences=raw_cls.confidences,
+            lane_indices=raw_cls.lane_indices,
+            latency_ms=raw_cls.latency_ms,
+            backend=f"hybrid:{raw_cls.backend}",
+            loc_probs=raw_cls.loc_probs,
+            sources=raw_cls.sources,
+        )
 
     def process(
         self,
@@ -258,10 +411,15 @@ def draw_m2_output(
     m2_out: M2Output,
     *,
     region_alpha: float = 0.24,
+    roi: tuple[int, int, int, int] | None = None,
 ) -> np.ndarray:
     """Draw lane regions, boundaries, ego marker, confidence, and backend name."""
     h, w = frame.shape[:2]
     alpha = float(np.clip(region_alpha if not m2_out.synthetic else region_alpha * 0.65, 0.0, 1.0))
+
+    if roi is not None:
+        rx1, ry1, rx2, ry2 = roi
+        cv2.rectangle(frame, (rx1, ry1), (rx2 - 1, ry2 - 1), (0, 220, 220), 1, cv2.LINE_AA)
 
     if m2_out.regions:
         overlay = frame.copy()
@@ -273,7 +431,6 @@ def draw_m2_output(
             cv2.fillPoly(overlay, [pts_i32], color)
         cv2.addWeighted(overlay, alpha, frame, 1.0 - alpha, 0.0, dst=frame)
 
-        # Role labels near each region centroid.
         for reg in m2_out.regions:
             if reg.polygon.shape[0] < 3:
                 continue
@@ -302,7 +459,6 @@ def draw_m2_output(
             cv2.LINE_AA,
         )
 
-    # Ego reference marker at bottom row.
     ego_x = int(np.clip(round(m2_out.ego_ref_x_bottom), 0, w - 1))
     marker_base_y = max(12, h - 62)
     tri = np.array(
@@ -317,7 +473,7 @@ def draw_m2_output(
         f"M2 {m2_out.backend} | conf={m2_out.lane_conf:.2f}"
         f" | {'SYNTH' if m2_out.synthetic else 'REAL'} | age={m2_out.age_frames}"
     )
-    (bw, bh), _ = cv2.getTextSize(badge, _FONT, 0.55, 1)
+    (bw, _bh), _ = cv2.getTextSize(badge, _FONT, 0.55, 1)
     bx = max(12, w - bw - 14)
     by = 28
     cv2.putText(frame, badge, (bx, by), _FONT, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
@@ -337,13 +493,7 @@ def m2_demo_command(
     save_screenshots: str | None = None,
     screenshot_count: int = 3,
 ) -> int:
-    """Run ``python -m sova m2-demo`` rendering lane boundaries, regions, roles, and conf.
-
-    When playing a video file with ``deterministic=False``, uses wall-clock
-    frame-skipping via :meth:`FileSource.skip_to_frame` so playback stays at
-    true ``speed`` (default ``1.0x``) even if CPU inference is slower than the
-    clip's native FPS.
-    """
+    """Run ``python -m sova m2-demo`` with 1x wall-clock pacing and role overlays."""
     if speed <= 0.0:
         print(f"Invalid --speed {speed}: must be > 0", file=sys.stderr)
         return 2
@@ -353,13 +503,7 @@ def m2_demo_command(
         print(f"M2 UFLD-v2 init failed: {m2._init_error}", file=sys.stderr)
         return 2
 
-    # In non-deterministic file playback we drive 1x pacing manually so we can skip ahead
-    # whenever inference takes longer than 1 / video_fps (e.g. 60 FPS clips on CPU).
-    src = create_source(
-        source_spec,
-        cfg,
-        mode="deterministic",
-    )
+    src = create_source(source_spec, cfg, mode="deterministic")
     src.open()
     props = src.properties()
     use_wall_pacing = (not deterministic) and (not props.is_live) and isinstance(src, FileSource)
@@ -420,7 +564,8 @@ def m2_demo_command(
 
                 if show or (out_dir is not None and processed in screenshot_targets):
                     vis = packet.image.copy()
-                    draw_m2_output(vis, out)
+                    roi_box = compute_ufld_roi(vis.shape[1], vis.shape[0], cfg.m2.ufld_roi)
+                    draw_m2_output(vis, out, roi=roi_box)
                     speed_line = (
                         f"Speed: {actual_speed:.2f}x (target {speed:.2f}x, f={packet.frame_id})"
                         if use_wall_pacing
@@ -452,7 +597,6 @@ def m2_demo_command(
                         cv2.imwrite(str(shot_path), vis)
                 processed += 1
 
-                # Sleep remaining budget if processing finished ahead of 1x target time.
                 wait_ms = 1
                 if use_wall_pacing and start_wall is not None and props.fps > 0.0:
                     next_t = (packet.frame_id + 1) / props.fps
@@ -500,7 +644,8 @@ def m2_demo_command(
                     last_video_t = packet.t
                     out = m2.process(packet)
                     vis = packet.image.copy()
-                    draw_m2_output(vis, out)
+                    roi_box = compute_ufld_roi(vis.shape[1], vis.shape[0], cfg.m2.ufld_roi)
+                    draw_m2_output(vis, out, roi=roi_box)
                     draw_fps_latency(
                         vis,
                         fps_meter.tick(),

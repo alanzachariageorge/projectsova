@@ -27,17 +27,39 @@ m1:
     match_thresh: 0.8
 
 m2:
-  backend: auto           # ufld | classical | auto
+  backend: auto           # ufld | classical | hybrid | auto
   weights: models/culane_res18.pth
   run_every_n: 1
   hold_frames: 10
   lane_conf_min: 0.5
+  ufld_roi:
+    enabled: true
+    x1_frac: 0.0
+    x2_frac: 1.0
+    top_y_frac: 0.35
+    bottom_y_frac: 0.71
+  road_edge:
+    enabled: true
+    proc_width: 320
+    roi_top_y_frac: 0.35
+    roi_bottom_y_frac: 0.78
+    seed_y1_frac: 0.70
+    seed_y2_frac: 0.90
+    seed_x1_frac: 0.40
+    seed_x2_frac: 0.60
+    seed_max_mean_sat: 55.0
+    lab_dist_thresh: 1.8
+    min_area_frac: 0.08
+    min_row_width_frac: 0.14
+    max_conf: 0.45
+  hybrid:
+    ufld_stride: 3
   geometry:
     min_points: 5
-    min_y_span_frac: 0.12
+    min_y_span_frac: 0.10
     resample_points: 20
-    ref_row_frac: 0.90
-    top_y_frac: 0.45
+    ref_row_frac: 0.70
+    top_y_frac: 0.35
     bottom_y_frac: 1.0
     ransac_iters: 40
     ransac_inlier_px: 8.0
@@ -45,8 +67,10 @@ m2:
     max_raw_residual_px: 18.0
     min_abs_slope: 0.22
     max_chord_dev_frac: 0.08
+    min_ufld_loc_prob: 0.08
+    max_zigzag_flips: 2
     dup_merge_px: 60.0
-    cross_check_top_frac: 0.55
+    cross_check_top_frac: 0.50
     ema_alpha: 0.35
     scene_change_px: 120.0
     hold_decay: 0.85

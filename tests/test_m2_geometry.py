@@ -54,8 +54,8 @@ def test_fit_boundary_ransac_rejects_outliers() -> None:
     assert fitted is not None
     assert fitted.residual_px < 4.0
     assert fitted.points.shape == (cfg.m2.geometry.resample_points, 2)
-    # Clean line x at ref_y = 0.90 * 719 = 647.1 is ~432 px.
-    assert 410.0 < fitted.x_ref < 455.0
+    # Clean line x at ref_y = 0.70 * 719 = 503.3 is ~506 px.
+    assert 495.0 < fitted.x_ref < 520.0
 
 
 def test_fit_boundary_discards_short_and_sparse_lines() -> None:
@@ -295,3 +295,32 @@ def test_fit_boundary_rejects_near_horizontal_and_wild_zigzag() -> None:
     zigzag[::2, 0] += 55.0
     zigzag[1::2, 0] -= 55.0
     assert fit_boundary_ransac(zigzag, img_height=720, img_width=1280, conf=0.85, cfg=cfg.m2) is None
+
+
+def test_fit_boundary_gates_low_ufld_loc_prob() -> None:
+    cfg = load_config()
+    pts = _line_points(400.0, 540.0, y_top=300.0, y_bot=550.0, n=20)
+    assert (
+        fit_boundary_ransac(
+            pts,
+            img_height=720,
+            img_width=1280,
+            conf=0.90,
+            cfg=cfg.m2,
+            loc_prob=0.03,
+            source="ufld",
+        )
+        is None
+    )
+    assert (
+        fit_boundary_ransac(
+            pts,
+            img_height=720,
+            img_width=1280,
+            conf=0.90,
+            cfg=cfg.m2,
+            loc_prob=0.30,
+            source="ufld",
+        )
+        is not None
+    )

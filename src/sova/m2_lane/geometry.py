@@ -130,10 +130,16 @@ def fit_boundary_ransac(
     img_width: int,
     conf: float,
     cfg: M2Config,
+    loc_prob: float | None = None,
+    source: str = "",
     rng: np.random.Generator | None = None,
 ) -> _FittedBoundary | None:
     """Filter, resample, and fit a quadratic ``x = f(y)`` with deterministic RANSAC."""
     geo = cfg.geometry
+    # Gate low localization-peak softmax from UFLD-v2 (ref_sova GeometryValidator).
+    if source == "ufld" and loc_prob is not None and float(loc_prob) < float(geo.min_ufld_loc_prob):
+        return None
+
     pts = np.asarray(points, dtype=np.float64)
     if pts.ndim != 2 or pts.shape[1] != 2 or pts.shape[0] < int(geo.min_points):
         return None
@@ -148,6 +154,22 @@ def fit_boundary_ransac(
     y_max = float(np.max(ys))
     if (y_max - y_min) < float(geo.min_y_span_frac) * float(img_height):
         return None
+
+    # Reject jagged zigzag polylines via lateral sign-flip count (adapted from ref_sova).
+    if int(geo.max_zigzag_flips) >= 0 and pts.shape[0] >= 4:
+        order = np.argsort(ys)
+        xs_ord = xs[order]
+        dxs = np.diff(xs_ord)
+        step_thresh = 0.015 * float(img_width)
+        flips = 0
+        for i in range(len(dxs) - 1):
+            if abs(dxs[i]) > step_thresh and abs(dxs[i + 1]) > step_thresh and (dxs[i] * dxs[i + 1] < 0.0):
+                flips += 1
+        if flips >= int(geo.max_zigzag_flips) and flips > 0:
+            # Distinguish sustained zigzag noise (large median step) from isolated spikes
+            # (which RANSAC handles cleanly).
+            if int(geo.max_zigzag_flips) == 0 or float(np.median(np.abs(dxs))) > step_thresh:
+                return None
 
     generator = rng if rng is not None else np.random.default_rng(0)
     n_pts = pts.shape[0]
@@ -541,13 +563,19 @@ class LaneStructureEstimator:
         ref_y = float(geo.ref_row_frac) * float(img_height - 1)
 
         fitted: list[_FittedBoundary] = []
-        for idx, (pts, conf) in enumerate(zip(raw_lanes.lanes, raw_lanes.confidences)):
+        loc_list = raw_lanes.loc_probs if raw_lanes.loc_probs is not None else [None] * len(raw_lanes.lanes)
+        src_list = raw_lanes.sources if raw_lanes.sources is not None else [raw_lanes.backend] * len(raw_lanes.lanes)
+        for idx, (pts, conf, lp, src_tag) in enumerate(
+            zip(raw_lanes.lanes, raw_lanes.confidences, loc_list, src_list)
+        ):
             fb = fit_boundary_ransac(
                 pts,
                 img_height=img_height,
                 img_width=img_width,
                 conf=float(conf),
                 cfg=self.cfg,
+                loc_prob=lp,
+                source=src_tag,
                 rng=np.random.default_rng(idx),
             )
             if fb is not None:

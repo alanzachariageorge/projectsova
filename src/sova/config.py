@@ -59,6 +59,37 @@ class M1Config:
 
 
 @dataclass(frozen=True)
+class M2UfldRoiConfig:
+    enabled: bool
+    x1_frac: float
+    x2_frac: float
+    top_y_frac: float
+    bottom_y_frac: float
+
+
+@dataclass(frozen=True)
+class M2RoadEdgeConfig:
+    enabled: bool
+    proc_width: int
+    roi_top_y_frac: float
+    roi_bottom_y_frac: float
+    seed_y1_frac: float
+    seed_y2_frac: float
+    seed_x1_frac: float
+    seed_x2_frac: float
+    seed_max_mean_sat: float
+    lab_dist_thresh: float
+    min_area_frac: float
+    min_row_width_frac: float
+    max_conf: float
+
+
+@dataclass(frozen=True)
+class M2HybridConfig:
+    ufld_stride: int
+
+
+@dataclass(frozen=True)
 class M2GeometryConfig:
     min_points: int
     min_y_span_frac: float
@@ -72,6 +103,8 @@ class M2GeometryConfig:
     max_raw_residual_px: float
     min_abs_slope: float
     max_chord_dev_frac: float
+    min_ufld_loc_prob: float
+    max_zigzag_flips: int
     dup_merge_px: float
     cross_check_top_frac: float
     ema_alpha: float
@@ -142,6 +175,9 @@ class M2Config:
     run_every_n: int
     hold_frames: int
     lane_conf_min: float
+    ufld_roi: M2UfldRoiConfig
+    road_edge: M2RoadEdgeConfig
+    hybrid: M2HybridConfig
     geometry: M2GeometryConfig
     synthetic: M2SyntheticConfig
     confidence: M2ConfidenceConfig
@@ -451,12 +487,87 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
             "run_every_n",
             "hold_frames",
             "lane_conf_min",
+            "ufld_roi",
+            "road_edge",
+            "hybrid",
             "geometry",
             "synthetic",
             "confidence",
             "classical",
         },
         "m2",
+    )
+
+    uroi_d = _require_mapping(m2_d["ufld_roi"], "m2.ufld_roi")
+    _check_keys(uroi_d, {"enabled", "x1_frac", "x2_frac", "top_y_frac", "bottom_y_frac"}, "m2.ufld_roi")
+    u_x1 = _as_float(uroi_d["x1_frac"], "m2.ufld_roi.x1_frac", min_value=0.0, max_value=1.0)
+    u_x2 = _as_float(uroi_d["x2_frac"], "m2.ufld_roi.x2_frac", min_value=0.0, max_value=1.0)
+    u_y1 = _as_float(uroi_d["top_y_frac"], "m2.ufld_roi.top_y_frac", min_value=0.0, max_value=1.0)
+    u_y2 = _as_float(uroi_d["bottom_y_frac"], "m2.ufld_roi.bottom_y_frac", min_value=0.0, max_value=1.0)
+    if u_x2 <= u_x1 or u_y2 <= u_y1:
+        raise ConfigError("m2.ufld_roi: require x2_frac > x1_frac and bottom_y_frac > top_y_frac")
+    m2_ufld_roi = M2UfldRoiConfig(
+        enabled=_as_bool(uroi_d["enabled"], "m2.ufld_roi.enabled"),
+        x1_frac=u_x1,
+        x2_frac=u_x2,
+        top_y_frac=u_y1,
+        bottom_y_frac=u_y2,
+    )
+
+    re_d = _require_mapping(m2_d["road_edge"], "m2.road_edge")
+    _check_keys(
+        re_d,
+        {
+            "enabled",
+            "proc_width",
+            "roi_top_y_frac",
+            "roi_bottom_y_frac",
+            "seed_y1_frac",
+            "seed_y2_frac",
+            "seed_x1_frac",
+            "seed_x2_frac",
+            "seed_max_mean_sat",
+            "lab_dist_thresh",
+            "min_area_frac",
+            "min_row_width_frac",
+            "max_conf",
+        },
+        "m2.road_edge",
+    )
+    re_top = _as_float(re_d["roi_top_y_frac"], "m2.road_edge.roi_top_y_frac", min_value=0.0, max_value=1.0)
+    re_bot = _as_float(re_d["roi_bottom_y_frac"], "m2.road_edge.roi_bottom_y_frac", min_value=0.0, max_value=1.0)
+    if re_bot <= re_top:
+        raise ConfigError("m2.road_edge: roi_bottom_y_frac must be > roi_top_y_frac")
+    sy1 = _as_float(re_d["seed_y1_frac"], "m2.road_edge.seed_y1_frac", min_value=0.0, max_value=1.0)
+    sy2 = _as_float(re_d["seed_y2_frac"], "m2.road_edge.seed_y2_frac", min_value=0.0, max_value=1.0)
+    sx1 = _as_float(re_d["seed_x1_frac"], "m2.road_edge.seed_x1_frac", min_value=0.0, max_value=1.0)
+    sx2 = _as_float(re_d["seed_x2_frac"], "m2.road_edge.seed_x2_frac", min_value=0.0, max_value=1.0)
+    if sy2 <= sy1 or sx2 <= sx1:
+        raise ConfigError("m2.road_edge: seed bounds must satisfy y2 > y1 and x2 > x1")
+    m2_road_edge = M2RoadEdgeConfig(
+        enabled=_as_bool(re_d["enabled"], "m2.road_edge.enabled"),
+        proc_width=_as_int(re_d["proc_width"], "m2.road_edge.proc_width", min_value=64),
+        roi_top_y_frac=re_top,
+        roi_bottom_y_frac=re_bot,
+        seed_y1_frac=sy1,
+        seed_y2_frac=sy2,
+        seed_x1_frac=sx1,
+        seed_x2_frac=sx2,
+        seed_max_mean_sat=_as_float(
+            re_d["seed_max_mean_sat"], "m2.road_edge.seed_max_mean_sat", min_value=0.0, max_value=255.0
+        ),
+        lab_dist_thresh=_as_float(re_d["lab_dist_thresh"], "m2.road_edge.lab_dist_thresh", gt_zero=True),
+        min_area_frac=_as_float(re_d["min_area_frac"], "m2.road_edge.min_area_frac", gt_zero=True, max_value=1.0),
+        min_row_width_frac=_as_float(
+            re_d["min_row_width_frac"], "m2.road_edge.min_row_width_frac", gt_zero=True, max_value=1.0
+        ),
+        max_conf=_as_float(re_d["max_conf"], "m2.road_edge.max_conf", min_value=0.0, max_value=1.0),
+    )
+
+    hyb_d = _require_mapping(m2_d["hybrid"], "m2.hybrid")
+    _check_keys(hyb_d, {"ufld_stride"}, "m2.hybrid")
+    m2_hybrid = M2HybridConfig(
+        ufld_stride=_as_int(hyb_d["ufld_stride"], "m2.hybrid.ufld_stride", min_value=1)
     )
 
     geo_d = _require_mapping(m2_d["geometry"], "m2.geometry")
@@ -475,6 +586,8 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
             "max_raw_residual_px",
             "min_abs_slope",
             "max_chord_dev_frac",
+            "min_ufld_loc_prob",
+            "max_zigzag_flips",
             "dup_merge_px",
             "cross_check_top_frac",
             "ema_alpha",
@@ -514,6 +627,10 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
         max_chord_dev_frac=_as_float(
             geo_d["max_chord_dev_frac"], "m2.geometry.max_chord_dev_frac", gt_zero=True, max_value=1.0
         ),
+        min_ufld_loc_prob=_as_float(
+            geo_d["min_ufld_loc_prob"], "m2.geometry.min_ufld_loc_prob", min_value=0.0, max_value=1.0
+        ),
+        max_zigzag_flips=_as_int(geo_d["max_zigzag_flips"], "m2.geometry.max_zigzag_flips", min_value=0),
         dup_merge_px=_as_float(geo_d["dup_merge_px"], "m2.geometry.dup_merge_px", min_value=0.0),
         cross_check_top_frac=_as_float(
             geo_d["cross_check_top_frac"], "m2.geometry.cross_check_top_frac", min_value=0.0, max_value=1.0
@@ -693,11 +810,14 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
     )
 
     m2 = M2Config(
-        backend=_as_str(m2_d["backend"], "m2.backend", choices={"ufld", "classical", "auto"}),
+        backend=_as_str(m2_d["backend"], "m2.backend", choices={"ufld", "classical", "hybrid", "auto"}),
         weights=_as_str(m2_d["weights"], "m2.weights"),
         run_every_n=_as_int(m2_d["run_every_n"], "m2.run_every_n", min_value=1),
         hold_frames=_as_int(m2_d["hold_frames"], "m2.hold_frames", min_value=0),
         lane_conf_min=_as_float(m2_d["lane_conf_min"], "m2.lane_conf_min", min_value=0.0, max_value=1.0),
+        ufld_roi=m2_ufld_roi,
+        road_edge=m2_road_edge,
+        hybrid=m2_hybrid,
         geometry=m2_geo,
         synthetic=m2_syn,
         confidence=m2_conf,

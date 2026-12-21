@@ -66,13 +66,32 @@ These defaults are copied into `configs/bytetrack.yaml` and overridden at runtim
 
 `LaneUnderstanding` (`src/sova/m2_lane/module.py`) is the public M2 entry point
 and supports `config.m2.backend` values:
-- `ufld`: runs `UFLDv2Backend` only; init or runtime failures yield `ok=False`.
-- `classical`: runs `ClassicalLaneBackend` only.
-- `auto`: initializes `UFLDv2Backend` if weights load, else falls back to
-  `ClassicalLaneBackend`. If `UFLDv2Backend.detect()` raises at runtime in
-  `auto` mode, M2 logs a warning, switches permanently to
-  `ClassicalLaneBackend` for the rest of the session, and processes the current
-  frame with classical.
+- `ufld`: runs `UFLDv2Backend` only (with Direct ROI when `m2.ufld_roi.enabled`);
+  init or runtime failures yield `ok=False`.
+- `classical`: runs `ClassicalLaneBackend` (HSV bilateral ridge) plus integrated
+  CIE-Lab road-edge detection (`src/sova/m2_lane/road_edge.py`) when fewer than
+  2 painted markings are found.
+- `hybrid`: runs strided `UFLDv2Backend` Direct ROI every
+  `config.m2.hybrid.ufld_stride` frames (default `3`), merging classical
+  markings + road edges on intermediate frames and whenever UFLD finds fewer
+  than 2 candidate lanes (~2.5–3× faster on CPU; benchmarked in
+  `docs/M2_REF_BENCHMARK.md`).
+- `auto`: selects `hybrid` if UFLD-v2 weights load, else falls back to
+  `classical`. If `UFLDv2Backend.detect()` raises at runtime in `auto`/`hybrid`
+  mode, M2 logs a warning, switches permanently to `classical` for the rest of
+  the session, and processes the current frame with classical + road edges.
+
+`detect_road_edges()` (`src/sova/m2_lane/road_edge.py`, adapted from
+`amalh918/SOVA.git`) segments the drivable asphalt component from a lower-center
+CIE-Lab seed patch with an added **HSV saturation seed guard**
+(`seed_max_mean_sat=55.0`) so strongly coloured foreground occlusions (e.g. a
+rider's blue shirt) are rejected. Road-edge-only confidence is capped at
+`m2.road_edge.max_conf=0.45` (`< m2.lane_conf_min=0.50`).
+
+`DirectROITransform` in `to_original_coords(..., roi=...)` maps points from a
+road-band ROI resized directly to `(1600, 320)` back to original camera pixels,
+avoiding sky/mirror/hood waste and greatly improving accuracy over full-frame
+inference (`docs/M2_REF_BENCHMARK.md`).
 
 `ClassicalLaneBackend` (`src/sova/m2_lane/classical_backend.py`) resizes
 frames to `config.m2.classical.proc_width` (640 px default), computes a

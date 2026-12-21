@@ -140,6 +140,8 @@ class RawLanes:
     lane_indices: list[int]
     latency_ms: float
     backend: str
+    loc_probs: list[float] | None = None
+    sources: list[str] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -293,25 +295,19 @@ def to_original_coords(
     points_net: np.ndarray | Sequence[tuple[float, float]],
     orig_size: tuple[int, int],
     ufld_cfg: UFLDv2Config,
+    *,
+    roi: tuple[int, int, int, int] | None = None,
 ) -> np.ndarray:
     """Map points from cropped/resized network input space to original frame pixels.
 
-    Network input space is obtained from an original frame of size
-    ``(orig_w, orig_h)`` by:
-      1. Resizing to ``(train_width, resize_h)`` where ``resize_h = int(train_height / crop_ratio)``.
-      2. Keeping the bottom ``train_height`` rows (discarding top ``crop_top = resize_h - train_height`` rows).
-
-    This function performs the exact inverse mapping:
+    When ``roi`` is ``None`` (official full-frame mode):
       ``x_orig = x_net * (orig_w / train_width)``
       ``y_orig = (y_net + crop_top) * (orig_h / resize_h)``
 
-    Args:
-        points_net: Array-like of shape ``(N, 2)`` holding ``(x_net, y_net)``.
-        orig_size: ``(orig_w, orig_h)`` of the original image in pixels.
-        ufld_cfg: Loaded :class:`UFLDv2Config`.
-
-    Returns:
-        ``np.ndarray`` of shape ``(N, 2)`` and dtype ``float32`` in original-frame pixels.
+    When ``roi=(x1, y1, x2, y2)`` is given (Direct ROI mode adapted from
+    reference SOVA ``DirectROITransform``):
+      ``x_orig = x1 + x_net * ((x2 - x1) / train_width)``
+      ``y_orig = y1 + y_net * ((y2 - y1) / train_height)``
     """
     orig_w, orig_h = int(orig_size[0]), int(orig_size[1])
     if orig_w <= 0 or orig_h <= 0:
@@ -323,12 +319,18 @@ def to_original_coords(
     if pts.ndim != 2 or pts.shape[1] != 2:
         raise ValueError(f"points_net must have shape (N, 2), got {pts.shape}")
 
-    scale_x = float(orig_w) / float(ufld_cfg.train_width)
-    scale_y = float(orig_h) / float(ufld_cfg.resize_height)
-
     out = np.empty_like(pts, dtype=np.float64)
-    out[:, 0] = pts[:, 0] * scale_x
-    out[:, 1] = (pts[:, 1] + float(ufld_cfg.crop_top)) * scale_y
+    if roi is None:
+        scale_x = float(orig_w) / float(ufld_cfg.train_width)
+        scale_y = float(orig_h) / float(ufld_cfg.resize_height)
+        out[:, 0] = pts[:, 0] * scale_x
+        out[:, 1] = (pts[:, 1] + float(ufld_cfg.crop_top)) * scale_y
+    else:
+        rx1, ry1, rx2, ry2 = (int(v) for v in roi)
+        if not (0 <= rx1 < rx2 <= orig_w and 0 <= ry1 < ry2 <= orig_h):
+            raise ValueError(f"Invalid ROI {roi} for frame size {orig_size}")
+        out[:, 0] = float(rx1) + pts[:, 0] * (float(rx2 - rx1) / float(ufld_cfg.train_width))
+        out[:, 1] = float(ry1) + pts[:, 1] * (float(ry2 - ry1) / float(ufld_cfg.train_height))
     return out.astype(np.float32)
 
 
@@ -374,17 +376,31 @@ def _softmax_axis1(x: np.ndarray) -> np.ndarray:
     return exp / np.sum(exp, axis=1, keepdims=True)
 
 
-def preprocess_frame(image_bgr: np.ndarray, ufld_cfg: UFLDv2Config) -> np.ndarray:
-    """Convert BGR uint8 frame to normalized NCHW float32 tensor matching demo.py."""
+def preprocess_frame(
+    image_bgr: np.ndarray,
+    ufld_cfg: UFLDv2Config,
+    *,
+    roi: tuple[int, int, int, int] | None = None,
+) -> np.ndarray:
+    """Convert BGR uint8 frame (or road-band ROI) to normalized NCHW float32 tensor."""
     if image_bgr.ndim != 3 or image_bgr.shape[2] != 3:
         raise ValueError(f"Expected BGR image (H, W, 3), got {image_bgr.shape}")
-    rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-    resized = cv2.resize(
-        rgb,
-        (ufld_cfg.train_width, ufld_cfg.resize_height),
-        interpolation=cv2.INTER_LINEAR,
-    )
-    cropped = resized[-ufld_cfg.train_height :, :, :]
+    if roi is None:
+        rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+        resized = cv2.resize(
+            rgb,
+            (ufld_cfg.train_width, ufld_cfg.resize_height),
+            interpolation=cv2.INTER_LINEAR,
+        )
+        cropped = resized[-ufld_cfg.train_height :, :, :]
+    else:
+        rx1, ry1, rx2, ry2 = (int(v) for v in roi)
+        rgb = cv2.cvtColor(image_bgr[ry1:ry2, rx1:rx2], cv2.COLOR_BGR2RGB)
+        cropped = cv2.resize(
+            rgb,
+            (ufld_cfg.train_width, ufld_cfg.train_height),
+            interpolation=cv2.INTER_LINEAR,
+        )
     arr = cropped.astype(np.float32) / 255.0
     mean = np.asarray(ufld_cfg.norm_mean, dtype=np.float32).reshape(1, 1, 3)
     std = np.asarray(ufld_cfg.norm_std, dtype=np.float32).reshape(1, 1, 3)
@@ -398,10 +414,12 @@ def pred2coords_raw(
     orig_size: tuple[int, int],
     ufld_cfg: UFLDv2Config,
     *,
+    roi: tuple[int, int, int, int] | None = None,
+    keep_out_of_crop: bool = True,
     latency_ms: float = 0.0,
     backend: str = "ufld_v2",
 ) -> RawLanes:
-    """Decode UFLD-v2 output tensors into :class:`RawLanes` matching demo.py."""
+    """Decode UFLD-v2 output tensors into :class:`RawLanes` (official or Direct ROI)."""
     loc_row = np.asarray(pred["loc_row"], dtype=np.float64)
     loc_col = np.asarray(pred["loc_col"], dtype=np.float64)
     exist_row = np.asarray(pred["exist_row"], dtype=np.float64)
@@ -413,24 +431,29 @@ def pred2coords_raw(
     max_indices_row = loc_row.argmax(axis=1)
     valid_row = exist_row.argmax(axis=1)
     prob_row_exist = _softmax_axis1(exist_row)[0, 1]  # (num_cls_row, num_lanes)
+    prob_row_loc = _softmax_axis1(loc_row)[0]  # (num_grid_row, num_cls_row, num_lanes)
 
     max_indices_col = loc_col.argmax(axis=1)
     valid_col = exist_col.argmax(axis=1)
     prob_col_exist = _softmax_axis1(exist_col)[0, 1]  # (num_cls_col, num_lanes)
+    prob_col_loc = _softmax_axis1(loc_col)[0]  # (num_grid_col, num_cls_col, num_lanes)
 
     lw = ufld_cfg.local_width
     resize_h = float(ufld_cfg.resize_height)
     crop_top = float(ufld_cfg.crop_top)
     net_w = float(ufld_cfg.train_width)
+    net_h = float(ufld_cfg.train_height)
 
     lanes: list[np.ndarray] = []
     confidences: list[float] = []
     lane_indices: list[int] = []
+    loc_probs: list[float] = []
 
     for lane_idx in ufld_cfg.row_lane_idx:
         valid_mask = valid_row[0, :, lane_idx].astype(bool)
         if int(valid_mask.sum()) > num_cls_row / 2:
             pts_net: list[tuple[float, float]] = []
+            l_vals: list[float] = []
             for k in range(num_cls_row):
                 if valid_mask[k]:
                     center = int(max_indices_row[0, k, lane_idx])
@@ -441,17 +464,22 @@ def pred2coords_raw(
                     out_tmp = float(np.sum(probs * all_ind)) + 0.5
                     x_net = out_tmp / float(num_grid_row - 1) * net_w
                     y_net = float(ufld_cfg.row_anchor[k]) * resize_h - crop_top
-                    pts_net.append((x_net, y_net))
+                    in_bounds = 0.0 <= x_net <= net_w and 0.0 <= y_net <= net_h
+                    l_vals.append(float(prob_row_loc[center, k, lane_idx]))
+                    if keep_out_of_crop or in_bounds:
+                        pts_net.append((x_net, y_net))
             if pts_net:
-                lanes.append(to_original_coords(pts_net, orig_size, ufld_cfg))
+                lanes.append(to_original_coords(pts_net, orig_size, ufld_cfg, roi=roi))
                 conf = float(np.clip(np.mean(prob_row_exist[valid_mask, lane_idx]), 0.0, 1.0))
                 confidences.append(conf)
                 lane_indices.append(int(lane_idx))
+                loc_probs.append(float(np.clip(np.mean(l_vals), 0.0, 1.0)))
 
     for lane_idx in ufld_cfg.col_lane_idx:
         valid_mask = valid_col[0, :, lane_idx].astype(bool)
         if int(valid_mask.sum()) > num_cls_col / 4:
             pts_net = []
+            l_vals = []
             for k in range(num_cls_col):
                 if valid_mask[k]:
                     center = int(max_indices_col[0, k, lane_idx])
@@ -461,15 +489,18 @@ def pred2coords_raw(
                     probs = _softmax_1d(loc_col[0, lo : hi + 1, k, lane_idx])
                     out_tmp = float(np.sum(probs * all_ind)) + 0.5
                     x_net = float(ufld_cfg.col_anchor[k]) * net_w
-                    # Upstream demo.py scales loc_col by full original height.
                     y_norm = out_tmp / float(num_grid_col - 1)
                     y_net = y_norm * resize_h - crop_top
-                    pts_net.append((x_net, y_net))
+                    in_bounds = 0.0 <= x_net <= net_w and 0.0 <= y_net <= net_h
+                    l_vals.append(float(prob_col_loc[center, k, lane_idx]))
+                    if keep_out_of_crop or in_bounds:
+                        pts_net.append((x_net, y_net))
             if pts_net:
-                lanes.append(to_original_coords(pts_net, orig_size, ufld_cfg))
+                lanes.append(to_original_coords(pts_net, orig_size, ufld_cfg, roi=roi))
                 conf = float(np.clip(np.mean(prob_col_exist[valid_mask, lane_idx]), 0.0, 1.0))
                 confidences.append(conf)
                 lane_indices.append(int(lane_idx))
+                loc_probs.append(float(np.clip(np.mean(l_vals), 0.0, 1.0)))
 
     return RawLanes(
         lanes=lanes,
@@ -477,6 +508,8 @@ def pred2coords_raw(
         lane_indices=lane_indices,
         latency_ms=max(0.0, float(latency_ms)),
         backend=backend,
+        loc_probs=loc_probs,
+        sources=["ufld"] * len(lanes),
     )
 
 
@@ -620,12 +653,18 @@ class UFLDv2Backend:
             pred = self._model(tensor)
         return {k: v.detach().cpu().numpy() for k, v in pred.items()}
 
-    def detect(self, image_bgr: np.ndarray) -> RawLanes:
+    def detect(
+        self,
+        image_bgr: np.ndarray,
+        *,
+        roi: tuple[int, int, int, int] | None = None,
+        keep_out_of_crop: bool = True,
+    ) -> RawLanes:
         """Run lane detection on a BGR uint8 frame and return :class:`RawLanes`."""
         orig_h, orig_w = image_bgr.shape[:2]
         with self.timers.time("ufld_total") as total_timer:
             with self.timers.time("ufld_pre"):
-                inp = preprocess_frame(image_bgr, self.ufld_cfg)
+                inp = preprocess_frame(image_bgr, self.ufld_cfg, roi=roi)
             with self.timers.time("ufld_infer"):
                 pred = self._forward(inp)
             with self.timers.time("ufld_post"):
@@ -633,6 +672,8 @@ class UFLDv2Backend:
                     pred,
                     (orig_w, orig_h),
                     self.ufld_cfg,
+                    roi=roi,
+                    keep_out_of_crop=keep_out_of_crop if roi is None else False,
                     latency_ms=0.0,
                     backend=self.backend_name,
                 )
@@ -642,6 +683,8 @@ class UFLDv2Backend:
             lane_indices=raw.lane_indices,
             latency_ms=total_timer.elapsed_ms,
             backend=raw.backend,
+            loc_probs=raw.loc_probs,
+            sources=raw.sources,
         )
 
 

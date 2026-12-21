@@ -11,7 +11,7 @@ Current day: 7
 | 4 | M1 detection | done | day04 | YOLOv8n `VehicleDetector`, far-ROI NMS, overlay, `m1-demo`, `benchmark_m1.py`, `export_onnx.py`, 81 tests pass |
 | 5 | M1 tracking | done | day05 | `configs/bytetrack.yaml`, `VehicleTracker` (`BYTETracker`), `VehiclePerception`, `m1-run`, `tools/m1_stats.py`, `docs/ARCHITECTURE.md`, 89 tests pass |
 | 6 | M2 UFLD-v2 backend | done | day06 | Vendored UFLD-v2 (`third_party/ufld_v2/`), `models/culane_res18.pth` downloaded, `UFLDv2Backend`, `m2-demo`, `docs/M2_UFLD_ASSESSMENT.md`, 99 tests pass |
-| 7 | M2 lane structure + fallback | done | day07 | HSV bilateral ridge classical backend, RANSAC/slope/curvature/duplicate/crossing filters, 1x `m2-demo` pacing, 120 tests pass |
+| 7 | M2 lane structure + fallback | done | day07 | Integrated `hybrid` (strided UFLD Direct ROI + HSV ridge + Lab road-edge fallback with seed guard), `loc_prob`/zigzag/RANSAC/NMS filters, 1x `m2-demo`, `docs/M2_REF_BENCHMARK.md`, 126 tests pass |
 | 8 | Calibration + ground plane | todo | | |
 | 9 | M3 association + fused distance | todo | | |
 | 10 | M3 Kalman, v_rel, TTC, ego speed | todo | | |
@@ -44,6 +44,7 @@ Current day: 7
 - 2026-12-21 - Upgraded `ClassicalLaneBackend` from Canny-on-all-edges to multi-scale HSV bilateral pavement-flank ridge (`proc_width=640`, `density_max_frac=0.35`, slope-consistent clustering, straight-line residual check) because Canny fired on dark helmet/mirror edges and HLS saturation blew up on bright white paint (`S=80` on `L=219` in `video3.mp4 f=8994`).
 - 2026-12-21 - Tightened `geometry.py` (`ransac_inlier_px=8.0`, `ransac_min_inlier_frac=0.70`, `max_raw_residual_px=18.0`, `min_abs_slope=0.22`, `max_chord_dev_frac=0.08`, `dup_merge_px=60.0`, crossing suppression on both shared and near-field bands, `min_region_width_px=60.0`) to suppress duplicate overlapping lanes, near-horizontal grass lines, wild curves, and crossing false positives.
 - 2026-12-21 - Added `FileSource.skip_to_frame()` and manual wall-clock pacing + `--speed` (default `1.0`) in non-deterministic `m2-demo` so 60 FPS clips play at ~1x real-time speed even on CPU (`--deterministic` still processes every frame sequentially).
+- 2026-12-21 - Benchmarked all 5 M2 methods from `amalh918/SOVA.git` (`docs/M2_REF_BENCHMARK.md`): integrated `DirectROITransform` (`m2.ufld_roi`, default `[0.0..1.0, 0.35..0.71]`), CIE-Lab drivable road-edge fallback (`src/sova/m2_lane/road_edge.py`) with HSV saturation seed guard (`seed_max_mean_sat=55.0`, capped at `max_conf=0.45`), `min_ufld_loc_prob` + sustained-zigzag filtering (`geometry.py`), and `hybrid` strided mode (`m2.hybrid.ufld_stride=3`, `auto` -> `hybrid`, permanent fallback to `classical` on failure). Updated `ref_row_frac` to `0.70` to match the Direct-ROI road band.
 
 ## Parameters changed from configs/default.yaml (value - evidence)
 
@@ -54,12 +55,15 @@ Current day: 7
   - `FileSource (synthetic 720p)` 1280x720 (150 frames, container fps=30.00): 422.7 FPS, mean=2.34 ms, p50=2.04 ms, p95=4.03 ms, drops=0.
   - Camera index 0: not detected / failed to open (skipped).
 - Replay CLI smoke check (`video1.mp4`, deterministic, 30 frames): avg FPS=831.8, read mean=1.36 ms, p50=0.94 ms, p95=2.97 ms.
-- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `120 passed in 10.81s` (includes Day 3 fuzz test, Day 4 YOLOv8n test, Day 5 ByteTrack tests, Day 6 UFLD-v2 tests including real-weights smoke test, and Day 7 M2 classical/geometry/module tests).
-- Day 7 `m2-demo` headless checks after HSV-ridge + geometry-filter + 1x-pacing fixes (CPU, OpenCV 5.1.0):
-  - `video3.mp4` (`--backend classical --max-frames 40`): `avg_fps=49.90 playback=0.96x real_lanes=75.0% mean_conf=0.419`, `m2_total mean=20.04ms p50=18.70ms p95=27.70ms`.
-  - `video5.mp4` (`--backend auto --max-frames 6`): `backend=ufld_v2 fallback=False avg_fps=1.92 playback=0.84x real_lanes=0.0% mean_conf=0.075`, `m2_total mean=521.28ms p50=408.97ms p95=773.05ms`.
-  - Key-frame check (`classical`, `video5 f=846` after crossing fix): `synth=True bounds=2 regs=1 conf=0.200`.
-  - Key-frame check (`ufld`, `video1 f=1685`): duplicate `L2`/`L3` suppressed into 1 clean `EGO` region (`synth=False bounds=2 conf=0.761`).
+- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `126 passed` (see below; includes Day 6 UFLD-v2 Direct-ROI tests and Day 7 classical, road-edge, geometry, and hybrid module tests).
+- Day 7 `amalh918/SOVA.git` 5-method benchmark (`docs/M2_REF_BENCHMARK.md`):
+  - `hybrid_strided` gave the best balance across all 4 clips (`video5` `137.8 ms / 7.3 FPS`, `video3` `155.6 ms / 6.4 FPS`, `video1` `164.6 ms / 6.1 FPS`, `video2` `167.4 ms / 6.0 FPS`), ~2.5–3× faster than UFLD-every-frame (`393–484 ms / 2.1–2.5 FPS`).
+- Day 7 integrated `hybrid` checks (`logs/m2_hybrid_final/`):
+  - `video5 f=846`: `hybrid:ufld synth=False bounds=2 regs=1 ego=0 conf=0.801 ms=475.6` (clean left edge + centre line, truck ignored).
+  - `video1 f=1685`: `hybrid:ufld synth=False bounds=2 regs=1 ego=0 conf=0.776 ms=480.5` (clean left edge + centre line).
+  - `video3 f=8994`: `hybrid:ufld synth=False bounds=2 regs=1 ego=0 conf=0.771 ms=488.1` (clean left edge + centre line).
+  - `video2 f=3572`: `hybrid:ufld synth=False bounds=2 regs=1 ego=0 conf=0.755 ms=461.5` (known false positive on rider's blue shirt).
+  - `m2-demo --backend hybrid --max-frames 10 --speed 1.0` (`video5.mp4`): `avg_fps=4.92 playback=0.79x real_lanes=0.0% mean_conf=0.137`, `m2_total mean=203.41ms p50=18.60ms p95=526.26ms`.
 - Day 6 weights: `models/culane_res18.pth` (`825,264,756` bytes, downloaded via `gdown 7.0.0` from official README Google Drive link; gitignored).
 - Day 6 UFLD-v2 reality check (`docs/M2_UFLD_ASSESSMENT.md`, CPU, `torch 2.16.0+cpu`, 15 evenly spaced frames/clip, `14` on `video2.mp4`, `init+warmup=11.99s`):
   - `video1.mp4` (848x478): lanes/f=`1.60`, `>=1=73.3%`, `>=2=60.0%`, mean_conf=`0.790`, total=`505.3ms` (p50 `499.1`, p95 `595.4`), avg_fps=`1.98`

@@ -124,3 +124,18 @@ def test_draw_m2_output_smoke() -> None:
     drawn = draw_m2_output(canvas, out)
     assert drawn.shape == pkt.image.shape
     assert not np.array_equal(drawn, pkt.image)
+
+
+def test_hybrid_stride_calls_ufld_every_n_frames() -> None:
+    cfg = load_config(overrides=["m2.backend=hybrid", "m2.hybrid.ufld_stride=3"])
+    ufld_stub = _StubBackend("ufld_v2")
+    cls_stub = _StubBackend("classical")
+    m2 = LaneUnderstanding(cfg, ufld_backend=ufld_stub, classical_backend=cls_stub)
+
+    outs = [m2.process(_packet(i, i * 0.033)) for i in range(6)]
+    assert all(o.ok for o in outs)
+    assert ufld_stub.calls == 2  # frames 0 and 3
+    assert cls_stub.calls == 4   # frames 1, 2, 4, 5
+    assert outs[0].backend == "hybrid:ufld"
+    assert outs[1].backend == "hybrid:classical"
+    assert outs[3].backend == "hybrid:ufld"

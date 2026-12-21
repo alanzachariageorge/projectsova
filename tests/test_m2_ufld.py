@@ -84,6 +84,17 @@ def test_to_original_coords_empty_and_validation() -> None:
         to_original_coords(np.array([10.0, 20.0]), (1280, 720), cfg)
 
 
+def test_to_original_coords_direct_roi_mapping() -> None:
+    cfg = load_ufld_config()
+    roi = (0, 260, 1280, 516)
+    pts_net = np.array([[0.0, 0.0], [cfg.train_width / 2.0, cfg.train_height / 2.0], [cfg.train_width, cfg.train_height]], dtype=np.float32)
+    orig = to_original_coords(pts_net, (1280, 720), cfg, roi=roi)
+    expected = np.array([[0.0, 260.0], [640.0, 388.0], [1280.0, 516.0]], dtype=np.float32)
+    np.testing.assert_allclose(orig, expected, atol=1e-3)
+    with pytest.raises(ValueError):
+        to_original_coords(pts_net, (1280, 720), cfg, roi=(0, 600, 1280, 800))
+
+
 def test_preprocess_frame_shape_and_dtype() -> None:
     cfg = load_ufld_config()
     frame = np.full((720, 1280, 3), 128, dtype=np.uint8)
