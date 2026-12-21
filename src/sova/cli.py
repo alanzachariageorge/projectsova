@@ -7,7 +7,6 @@ import sys
 from typing import Sequence
 
 STUB_COMMANDS: dict[str, int] = {
-    "m2-demo": 6,
     "calibrate": 8,
     "m3-demo": 10,
     "sim-run": 12,
@@ -107,6 +106,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="Read every frame as fast as possible (no realtime pacing)",
     )
     m1r.add_argument("--max-frames", type=int, default=None, help="Stop after N frames")
+
+    m2d = subparsers.add_parser("m2-demo", help="Run M2 lane detection demo (raw lane points)")
+    m2d.add_argument("--source", required=True, help="Camera index, video path, or stream URL")
+    m2d.add_argument(
+        "--backend",
+        choices=("ufld", "classical", "auto"),
+        default="ufld",
+        help="Lane backend (Day 6 supports ufld; Day 7 adds classical/auto)",
+    )
+    m2d.add_argument("--show", action="store_true", help="Show OpenCV lane HUD window")
+    m2d.add_argument(
+        "--deterministic",
+        action="store_true",
+        help="Read every frame as fast as possible (no realtime pacing)",
+    )
+    m2d.add_argument("--max-frames", type=int, default=None, help="Stop after N frames")
+    m2d.add_argument(
+        "--save-screenshots",
+        default=None,
+        help="Optional directory to save sample annotated frames",
+    )
+    m2d.add_argument(
+        "--screenshot-count",
+        type=int,
+        default=3,
+        help="Number of evenly spaced screenshots to save (default: 3)",
+    )
 
     for cmd, day in STUB_COMMANDS.items():
         subparsers.add_parser(cmd, help=f"Not implemented yet (Day {day})")
@@ -208,6 +234,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             show=args.show,
             deterministic=args.deterministic,
             max_frames=args.max_frames,
+        )
+
+    if args.command == "m2-demo":
+        from sova.m2_lane.ufld_backend import m2_demo_command
+
+        return m2_demo_command(
+            source_spec=args.source,
+            cfg=cfg,
+            backend=args.backend,
+            show=args.show,
+            deterministic=args.deterministic,
+            max_frames=args.max_frames,
+            save_screenshots=args.save_screenshots,
+            screenshot_count=args.screenshot_count,
         )
 
     parser.print_help()
