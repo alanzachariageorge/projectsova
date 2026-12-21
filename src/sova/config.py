@@ -59,12 +59,77 @@ class M1Config:
 
 
 @dataclass(frozen=True)
+class M2GeometryConfig:
+    min_points: int
+    min_y_span_frac: float
+    resample_points: int
+    ref_row_frac: float
+    top_y_frac: float
+    bottom_y_frac: float
+    ransac_iters: int
+    ransac_inlier_px: float
+    ransac_min_inlier_frac: float
+    ema_alpha: float
+    scene_change_px: float
+    hold_decay: float
+    min_region_width_px: float
+
+
+@dataclass(frozen=True)
+class M2SyntheticConfig:
+    top_half_width_frac: float
+    bottom_half_width_frac: float
+    top_y_frac: float
+    bottom_y_frac: float
+    max_conf: float
+
+
+@dataclass(frozen=True)
+class M2ConfidenceConfig:
+    w_exist: float
+    w_count: float
+    w_residual: float
+    w_stability: float
+    target_boundaries: int
+    residual_scale_px: float
+    stability_scale_px: float
+
+
+@dataclass(frozen=True)
+class M2ClassicalConfig:
+    clahe_clip_limit: float
+    clahe_tile_grid: int
+    blur_ksize: int
+    canny_low: int
+    canny_high: int
+    roi_top_y_frac: float
+    roi_bottom_y_frac: float
+    roi_top_half_width_frac: float
+    roi_bottom_half_width_frac: float
+    hough_rho: float
+    hough_theta_deg: float
+    hough_threshold: int
+    hough_min_line_length: int
+    hough_max_line_gap: int
+    min_abs_slope: float
+    max_abs_slope: float
+    cluster_x_gap_px: float
+    cluster_min_total_length_px: float
+    max_conf: float
+    sample_points: int
+
+
+@dataclass(frozen=True)
 class M2Config:
     backend: str
     weights: str
     run_every_n: int
     hold_frames: int
     lane_conf_min: float
+    geometry: M2GeometryConfig
+    synthetic: M2SyntheticConfig
+    confidence: M2ConfidenceConfig
+    classical: M2ClassicalConfig
 
 
 @dataclass(frozen=True)
@@ -362,13 +427,216 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
 
     # m2
     m2_d = _require_mapping(raw["m2"], "m2")
-    _check_keys(m2_d, {"backend", "weights", "run_every_n", "hold_frames", "lane_conf_min"}, "m2")
+    _check_keys(
+        m2_d,
+        {
+            "backend",
+            "weights",
+            "run_every_n",
+            "hold_frames",
+            "lane_conf_min",
+            "geometry",
+            "synthetic",
+            "confidence",
+            "classical",
+        },
+        "m2",
+    )
+
+    geo_d = _require_mapping(m2_d["geometry"], "m2.geometry")
+    _check_keys(
+        geo_d,
+        {
+            "min_points",
+            "min_y_span_frac",
+            "resample_points",
+            "ref_row_frac",
+            "top_y_frac",
+            "bottom_y_frac",
+            "ransac_iters",
+            "ransac_inlier_px",
+            "ransac_min_inlier_frac",
+            "ema_alpha",
+            "scene_change_px",
+            "hold_decay",
+            "min_region_width_px",
+        },
+        "m2.geometry",
+    )
+    geo_top = _as_float(geo_d["top_y_frac"], "m2.geometry.top_y_frac", min_value=0.0, max_value=1.0)
+    geo_bot = _as_float(geo_d["bottom_y_frac"], "m2.geometry.bottom_y_frac", min_value=0.0, max_value=1.0)
+    if geo_bot <= geo_top:
+        raise ConfigError("m2.geometry: bottom_y_frac must be > top_y_frac")
+    m2_geo = M2GeometryConfig(
+        min_points=_as_int(geo_d["min_points"], "m2.geometry.min_points", min_value=3),
+        min_y_span_frac=_as_float(
+            geo_d["min_y_span_frac"], "m2.geometry.min_y_span_frac", gt_zero=True, max_value=1.0
+        ),
+        resample_points=_as_int(geo_d["resample_points"], "m2.geometry.resample_points", min_value=3),
+        ref_row_frac=_as_float(
+            geo_d["ref_row_frac"], "m2.geometry.ref_row_frac", min_value=0.0, max_value=1.0
+        ),
+        top_y_frac=geo_top,
+        bottom_y_frac=geo_bot,
+        ransac_iters=_as_int(geo_d["ransac_iters"], "m2.geometry.ransac_iters", min_value=1),
+        ransac_inlier_px=_as_float(geo_d["ransac_inlier_px"], "m2.geometry.ransac_inlier_px", gt_zero=True),
+        ransac_min_inlier_frac=_as_float(
+            geo_d["ransac_min_inlier_frac"],
+            "m2.geometry.ransac_min_inlier_frac",
+            gt_zero=True,
+            max_value=1.0,
+        ),
+        ema_alpha=_as_float(geo_d["ema_alpha"], "m2.geometry.ema_alpha", gt_zero=True, max_value=1.0),
+        scene_change_px=_as_float(geo_d["scene_change_px"], "m2.geometry.scene_change_px", gt_zero=True),
+        hold_decay=_as_float(geo_d["hold_decay"], "m2.geometry.hold_decay", gt_zero=True, max_value=1.0),
+        min_region_width_px=_as_float(
+            geo_d["min_region_width_px"], "m2.geometry.min_region_width_px", gt_zero=True
+        ),
+    )
+
+    syn_d = _require_mapping(m2_d["synthetic"], "m2.synthetic")
+    _check_keys(
+        syn_d,
+        {
+            "top_half_width_frac",
+            "bottom_half_width_frac",
+            "top_y_frac",
+            "bottom_y_frac",
+            "max_conf",
+        },
+        "m2.synthetic",
+    )
+    syn_top = _as_float(syn_d["top_y_frac"], "m2.synthetic.top_y_frac", min_value=0.0, max_value=1.0)
+    syn_bot = _as_float(syn_d["bottom_y_frac"], "m2.synthetic.bottom_y_frac", min_value=0.0, max_value=1.0)
+    if syn_bot <= syn_top:
+        raise ConfigError("m2.synthetic: bottom_y_frac must be > top_y_frac")
+    m2_syn = M2SyntheticConfig(
+        top_half_width_frac=_as_float(
+            syn_d["top_half_width_frac"], "m2.synthetic.top_half_width_frac", gt_zero=True, max_value=0.5
+        ),
+        bottom_half_width_frac=_as_float(
+            syn_d["bottom_half_width_frac"], "m2.synthetic.bottom_half_width_frac", gt_zero=True, max_value=0.5
+        ),
+        top_y_frac=syn_top,
+        bottom_y_frac=syn_bot,
+        max_conf=_as_float(syn_d["max_conf"], "m2.synthetic.max_conf", min_value=0.0, max_value=1.0),
+    )
+
+    conf_d = _require_mapping(m2_d["confidence"], "m2.confidence")
+    _check_keys(
+        conf_d,
+        {
+            "w_exist",
+            "w_count",
+            "w_residual",
+            "w_stability",
+            "target_boundaries",
+            "residual_scale_px",
+            "stability_scale_px",
+        },
+        "m2.confidence",
+    )
+    w_exist = _as_float(conf_d["w_exist"], "m2.confidence.w_exist", min_value=0.0)
+    w_count = _as_float(conf_d["w_count"], "m2.confidence.w_count", min_value=0.0)
+    w_residual = _as_float(conf_d["w_residual"], "m2.confidence.w_residual", min_value=0.0)
+    w_stability = _as_float(conf_d["w_stability"], "m2.confidence.w_stability", min_value=0.0)
+    if (w_exist + w_count + w_residual + w_stability) <= 0.0:
+        raise ConfigError("m2.confidence: sum of weights must be > 0")
+    m2_conf = M2ConfidenceConfig(
+        w_exist=w_exist,
+        w_count=w_count,
+        w_residual=w_residual,
+        w_stability=w_stability,
+        target_boundaries=_as_int(conf_d["target_boundaries"], "m2.confidence.target_boundaries", min_value=2),
+        residual_scale_px=_as_float(conf_d["residual_scale_px"], "m2.confidence.residual_scale_px", gt_zero=True),
+        stability_scale_px=_as_float(conf_d["stability_scale_px"], "m2.confidence.stability_scale_px", gt_zero=True),
+    )
+
+    cls_d = _require_mapping(m2_d["classical"], "m2.classical")
+    _check_keys(
+        cls_d,
+        {
+            "clahe_clip_limit",
+            "clahe_tile_grid",
+            "blur_ksize",
+            "canny_low",
+            "canny_high",
+            "roi_top_y_frac",
+            "roi_bottom_y_frac",
+            "roi_top_half_width_frac",
+            "roi_bottom_half_width_frac",
+            "hough_rho",
+            "hough_theta_deg",
+            "hough_threshold",
+            "hough_min_line_length",
+            "hough_max_line_gap",
+            "min_abs_slope",
+            "max_abs_slope",
+            "cluster_x_gap_px",
+            "cluster_min_total_length_px",
+            "max_conf",
+            "sample_points",
+        },
+        "m2.classical",
+    )
+    blur_ksize = _as_int(cls_d["blur_ksize"], "m2.classical.blur_ksize", min_value=1)
+    if blur_ksize % 2 == 0:
+        raise ConfigError(f"m2.classical.blur_ksize: must be odd, got {blur_ksize}")
+    canny_low = _as_int(cls_d["canny_low"], "m2.classical.canny_low", min_value=0)
+    canny_high = _as_int(cls_d["canny_high"], "m2.classical.canny_high", min_value=1)
+    if canny_high <= canny_low:
+        raise ConfigError("m2.classical: canny_high must be > canny_low")
+    roi_top = _as_float(cls_d["roi_top_y_frac"], "m2.classical.roi_top_y_frac", min_value=0.0, max_value=1.0)
+    roi_bot = _as_float(cls_d["roi_bottom_y_frac"], "m2.classical.roi_bottom_y_frac", min_value=0.0, max_value=1.0)
+    if roi_bot <= roi_top:
+        raise ConfigError("m2.classical: roi_bottom_y_frac must be > roi_top_y_frac")
+    min_slope = _as_float(cls_d["min_abs_slope"], "m2.classical.min_abs_slope", min_value=0.0)
+    max_slope = _as_float(cls_d["max_abs_slope"], "m2.classical.max_abs_slope", gt_zero=True)
+    if max_slope <= min_slope:
+        raise ConfigError("m2.classical: max_abs_slope must be > min_abs_slope")
+    m2_cls = M2ClassicalConfig(
+        clahe_clip_limit=_as_float(cls_d["clahe_clip_limit"], "m2.classical.clahe_clip_limit", gt_zero=True),
+        clahe_tile_grid=_as_int(cls_d["clahe_tile_grid"], "m2.classical.clahe_tile_grid", min_value=1),
+        blur_ksize=blur_ksize,
+        canny_low=canny_low,
+        canny_high=canny_high,
+        roi_top_y_frac=roi_top,
+        roi_bottom_y_frac=roi_bot,
+        roi_top_half_width_frac=_as_float(
+            cls_d["roi_top_half_width_frac"], "m2.classical.roi_top_half_width_frac", gt_zero=True, max_value=0.5
+        ),
+        roi_bottom_half_width_frac=_as_float(
+            cls_d["roi_bottom_half_width_frac"], "m2.classical.roi_bottom_half_width_frac", gt_zero=True, max_value=0.5
+        ),
+        hough_rho=_as_float(cls_d["hough_rho"], "m2.classical.hough_rho", gt_zero=True),
+        hough_theta_deg=_as_float(cls_d["hough_theta_deg"], "m2.classical.hough_theta_deg", gt_zero=True),
+        hough_threshold=_as_int(cls_d["hough_threshold"], "m2.classical.hough_threshold", min_value=1),
+        hough_min_line_length=_as_int(
+            cls_d["hough_min_line_length"], "m2.classical.hough_min_line_length", min_value=1
+        ),
+        hough_max_line_gap=_as_int(
+            cls_d["hough_max_line_gap"], "m2.classical.hough_max_line_gap", min_value=0
+        ),
+        min_abs_slope=min_slope,
+        max_abs_slope=max_slope,
+        cluster_x_gap_px=_as_float(cls_d["cluster_x_gap_px"], "m2.classical.cluster_x_gap_px", gt_zero=True),
+        cluster_min_total_length_px=_as_float(
+            cls_d["cluster_min_total_length_px"], "m2.classical.cluster_min_total_length_px", gt_zero=True
+        ),
+        max_conf=_as_float(cls_d["max_conf"], "m2.classical.max_conf", min_value=0.0, max_value=1.0),
+        sample_points=_as_int(cls_d["sample_points"], "m2.classical.sample_points", min_value=2),
+    )
+
     m2 = M2Config(
         backend=_as_str(m2_d["backend"], "m2.backend", choices={"ufld", "classical", "auto"}),
         weights=_as_str(m2_d["weights"], "m2.weights"),
         run_every_n=_as_int(m2_d["run_every_n"], "m2.run_every_n", min_value=1),
         hold_frames=_as_int(m2_d["hold_frames"], "m2.hold_frames", min_value=0),
         lane_conf_min=_as_float(m2_d["lane_conf_min"], "m2.lane_conf_min", min_value=0.0, max_value=1.0),
+        geometry=m2_geo,
+        synthetic=m2_syn,
+        confidence=m2_conf,
+        classical=m2_cls,
     )
 
     # m3

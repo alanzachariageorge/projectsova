@@ -32,6 +32,55 @@ m2:
   run_every_n: 1
   hold_frames: 10
   lane_conf_min: 0.5
+  geometry:
+    min_points: 5
+    min_y_span_frac: 0.12
+    resample_points: 20
+    ref_row_frac: 0.90
+    top_y_frac: 0.45
+    bottom_y_frac: 1.0
+    ransac_iters: 40
+    ransac_inlier_px: 12.0
+    ransac_min_inlier_frac: 0.5
+    ema_alpha: 0.35
+    scene_change_px: 120.0
+    hold_decay: 0.85
+    min_region_width_px: 16.0
+  synthetic:
+    top_half_width_frac: 0.08
+    bottom_half_width_frac: 0.25
+    top_y_frac: 0.55
+    bottom_y_frac: 1.0
+    max_conf: 0.20
+  confidence:
+    w_exist: 0.35
+    w_count: 0.25
+    w_residual: 0.25
+    w_stability: 0.15
+    target_boundaries: 3
+    residual_scale_px: 20.0
+    stability_scale_px: 60.0
+  classical:
+    clahe_clip_limit: 2.0
+    clahe_tile_grid: 8
+    blur_ksize: 5
+    canny_low: 50
+    canny_high: 150
+    roi_top_y_frac: 0.48
+    roi_bottom_y_frac: 1.0
+    roi_top_half_width_frac: 0.45
+    roi_bottom_half_width_frac: 0.50
+    hough_rho: 1.0
+    hough_theta_deg: 1.0
+    hough_threshold: 30
+    hough_min_line_length: 30
+    hough_max_line_gap: 25
+    min_abs_slope: 0.30
+    max_abs_slope: 5.0
+    cluster_x_gap_px: 70.0
+    cluster_min_total_length_px: 40.0
+    max_conf: 0.65
+    sample_points: 16
 
 m3:
   lane_width_m: 3.0

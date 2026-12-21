@@ -59,3 +59,89 @@ These defaults are copied into `configs/bytetrack.yaml` and overridden at runtim
   lane as clear.
 - Any exception inside `VehiclePerception.process()` returns an `M1Output` with
   `ok=False` and empty `tracks`, never raising.
+
+## M2: Lane and Road Understanding (UFLD-v2 + Classical Fallback)
+
+### Backends and Runtime Fallback (Day 7)
+
+`LaneUnderstanding` (`src/sova/m2_lane/module.py`) is the public M2 entry point
+and supports `config.m2.backend` values:
+- `ufld`: runs `UFLDv2Backend` only; init or runtime failures yield `ok=False`.
+- `classical`: runs `ClassicalLaneBackend` only.
+- `auto`: initializes `UFLDv2Backend` if weights load, else falls back to
+  `ClassicalLaneBackend`. If `UFLDv2Backend.detect()` raises at runtime in
+  `auto` mode, M2 logs a warning, switches permanently to
+  `ClassicalLaneBackend` for the rest of the session, and processes the current
+  frame with classical.
+
+`ClassicalLaneBackend` (`src/sova/m2_lane/classical_backend.py`) converts each
+BGR frame via grayscale -> CLAHE -> Gaussian blur -> Canny -> trapezoidal ROI
+mask -> `cv2.HoughLinesP` -> slope filtering -> same-sign `x_ref` clustering ->
+length-weighted linear fit `x = m*y + b`, returning internal `RawLanes` with
+per-lane confidence capped at `config.m2.classical.max_conf`. `lines` is
+reshaped with `np.asarray(lines).reshape(-1, 4)` for OpenCV 4.x/5.x
+compatibility.
+
+### Geometry, Regions, Roles, and Fallback (`src/sova/m2_lane/geometry.py`)
+
+- Each raw polyline is filtered (`min_points`, `min_y_span_frac`), fit with a
+  normalized quadratic `x = a*y^2 + b*y + c` using deterministic RANSAC
+  (`ransac_iters`, `ransac_inlier_px`, `ransac_min_inlier_frac`), refit on
+  inliers, resampled to `resample_points`, and sorted left-to-right at
+  `ref_row_frac * (H - 1)`.
+- Adjacent boundaries form clipped polygons (`min_region_width_px`). The region
+  containing `ego_ref_x_bottom` (camera centre `(W - 1) / 2` until Day 8
+  supplies calibrated forward-path x) is `EGO`.
+  - With `traffic_side: left`: right of `EGO` is `OPPOSITE`, left is
+    `ADJACENT_SAME`.
+  - With `traffic_side: right`: left of `EGO` is `OPPOSITE`, right is
+    `ADJACENT_SAME`.
+  - All other regions (or all regions if `ego_ref_x_bottom` lies outside every
+    detected strip) are `UNKNOWN`.
+- Temporal smoothing applies exponential moving average (`ema_alpha`) to the
+  polynomial coefficients when boundary count matches and mean shift at
+  `ref_row_frac` is within `scene_change_px`; larger shifts or count changes
+  reset the smoother immediately.
+- When fewer than 2 usable boundaries are detected, the last good lanes are
+  held for up to `config.m2.hold_frames` frames with confidence decayed by
+  `hold_decay ** age_frames`. Once hold expires (or no history exists), M2
+  synthesizes a virtual ego trapezoid (`synthetic=True`) around
+  `ego_ref_x_bottom` with `lane_conf <= config.m2.synthetic.max_conf`.
+
+### `lane_conf` Formula
+
+All components are normalized to `[0, 1]` and combined by weighted average
+(`config.m2.confidence`):
+
+```text
+c_exist     = clip(mean_exist_conf, 0, 1)
+c_count     = clip(n_boundaries / target_boundaries, 0, 1)
+c_residual  = exp(-max(0, mean_residual_px) / residual_scale_px)
+c_stability = 0.5                                           if no prior frame
+              exp(-max(0, mean_shift_px) / stability_scale_px)  otherwise
+
+base_conf   = (w_exist*c_exist + w_count*c_count
+               + w_residual*c_residual + w_stability*c_stability) / w_sum
+lane_conf   = base_conf * (hold_decay ** max(0, hold_age))
+```
+
+If `synthetic=True` or `n_boundaries < 2`, `lane_conf` is additionally capped
+at `config.m2.synthetic.max_conf` (default `0.20`). The formula is monotonic:
+lower existence confidence, fewer boundaries, larger fit residual, larger
+temporal shift, or older hold age never increases `lane_conf`.
+
+### `run_every_n` and Exception Safety
+
+- When `config.m2.run_every_n > 1`, intermediate frames reuse the last valid
+  `M2Output` with `age_frames` incremented by 1 and `latency_ms=0.0`.
+- Any uncaught exception in `LaneUnderstanding.process()` is logged and returns
+  `M2Output` with `ok=False`, `synthetic=True`, `lane_conf=0.0`, empty
+  boundaries/regions, never raising.
+
+### Observed Limitation (Day 7)
+
+On the current motorcycle-mounted `data/raw/video3.mp4` and `video5.mp4` clips,
+the right half of the frame is occluded by a helmet/visor and the bottom-left
+contains a mirror. `ClassicalLaneBackend` locks onto those high-contrast edges,
+so unobstructed recordings are needed before relying on `lane_conf` on real
+roads.

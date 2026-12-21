@@ -107,13 +107,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     m1r.add_argument("--max-frames", type=int, default=None, help="Stop after N frames")
 
-    m2d = subparsers.add_parser("m2-demo", help="Run M2 lane detection demo (raw lane points)")
+    m2d = subparsers.add_parser(
+        "m2-demo", help="Run M2 lane understanding demo (boundaries, regions, roles)"
+    )
     m2d.add_argument("--source", required=True, help="Camera index, video path, or stream URL")
     m2d.add_argument(
         "--backend",
         choices=("ufld", "classical", "auto"),
-        default="ufld",
-        help="Lane backend (Day 6 supports ufld; Day 7 adds classical/auto)",
+        default="auto",
+        help="Lane backend: ufld, classical, or auto (default: auto)",
     )
     m2d.add_argument("--show", action="store_true", help="Show OpenCV lane HUD window")
     m2d.add_argument(
@@ -237,7 +239,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     if args.command == "m2-demo":
-        from sova.m2_lane.ufld_backend import m2_demo_command
+        from sova.m2_lane.module import m2_demo_command
 
         return m2_demo_command(
             source_spec=args.source,

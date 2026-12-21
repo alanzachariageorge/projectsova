@@ -31,6 +31,13 @@ def test_load_default_config_matches_interfaces() -> None:
     assert cfg.m2.run_every_n == 1
     assert cfg.m2.hold_frames == 10
     assert cfg.m2.lane_conf_min == pytest.approx(0.5)
+    assert cfg.m2.geometry.min_points == 5
+    assert cfg.m2.geometry.ransac_iters == 40
+    assert cfg.m2.geometry.ema_alpha == pytest.approx(0.35)
+    assert cfg.m2.synthetic.max_conf == pytest.approx(0.20)
+    assert cfg.m2.confidence.target_boundaries == 3
+    assert cfg.m2.classical.max_conf == pytest.approx(0.65)
+    assert cfg.m2.classical.blur_ksize == 5
     assert cfg.m3.lane_width_m == pytest.approx(3.0)
     assert cfg.m3.class_width_m["car"] == pytest.approx(1.8)
     assert cfg.m3.kf.gate_chi2 == pytest.approx(9.0)

@@ -1,0 +1,637 @@
+"""M2 lane geometry, region role assignment, smoothing, fallback, and confidence.
+
+Converts internal :class:`RawLanes` polylines into contract-v1
+:class:`LaneBoundary`, :class:`LaneRegion`, and :class:`M2Output` objects.
+
+Notes on safety:
+- Raw UFLD-v2 existence probabilities (~0.8) must NEVER be used alone as
+  ``lane_conf``. :func:`compute_lane_conf` combines existence confidence,
+  usable boundary count, quadratic fit residual, temporal stability, and
+  hold-age decay.
+- When fewer than 2 usable boundaries are detected (and any hold window has
+  expired), a virtual ego corridor is synthesized with ``synthetic=True`` and
+  ``lane_conf <= config.m2.synthetic.max_conf`` so downstream modules never
+  mistake a fallback corridor for a detected lane.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from sova.config import M2Config
+from sova.m2_lane.ufld_backend import RawLanes
+from sova.types import LaneBoundary, LaneRegion, M2Output
+
+
+@dataclass(frozen=True)
+class _FittedBoundary:
+    poly: tuple[float, float, float]
+    points: np.ndarray
+    conf: float
+    residual_px: float
+    x_ref: float
+
+
+def compute_lane_conf(
+    *,
+    mean_exist_conf: float,
+    n_boundaries: int,
+    mean_residual_px: float,
+    mean_shift_px: float | None,
+    hold_age: int,
+    synthetic: bool,
+    cfg: M2Config,
+) -> float:
+    """Compute bounded monotonic ``lane_conf`` in ``[0, 1]``.
+
+    Formula (documented in ``docs/ARCHITECTURE.md``):
+      c_exist     = clip(mean_exist_conf, 0, 1)
+      c_count     = clip(n_boundaries / target_boundaries, 0, 1)
+      c_residual  = exp(-max(0, mean_residual_px) / residual_scale_px)
+      c_stability = 0.5 if mean_shift_px is None
+                    else exp(-max(0, mean_shift_px) / stability_scale_px)
+      base_conf   = (w_exist*c_exist + w_count*c_count
+                     + w_residual*c_residual + w_stability*c_stability) / w_sum
+      decayed     = base_conf * (hold_decay ** max(0, hold_age))
+
+    When ``synthetic=True`` or ``n_boundaries < 2``, the result is capped at
+    ``cfg.synthetic.max_conf`` so synthetic corridors remain low-confidence.
+    """
+    cc = cfg.confidence
+    c_exist = float(np.clip(mean_exist_conf, 0.0, 1.0)) if math.isfinite(mean_exist_conf) else 0.0
+    c_count = float(np.clip(max(0, int(n_boundaries)) / float(cc.target_boundaries), 0.0, 1.0))
+    res = max(0.0, float(mean_residual_px)) if math.isfinite(mean_residual_px) else math.inf
+    c_residual = 0.0 if not math.isfinite(res) else math.exp(-res / float(cc.residual_scale_px))
+
+    if mean_shift_px is None:
+        c_stability = 0.5
+    elif not math.isfinite(mean_shift_px):
+        c_stability = 0.0
+    else:
+        c_stability = math.exp(-max(0.0, float(mean_shift_px)) / float(cc.stability_scale_px))
+
+    w_sum = cc.w_exist + cc.w_count + cc.w_residual + cc.w_stability
+    base = (
+        cc.w_exist * c_exist
+        + cc.w_count * c_count
+        + cc.w_residual * c_residual
+        + cc.w_stability * c_stability
+    ) / w_sum
+
+    if hold_age > 0:
+        base *= float(cfg.geometry.hold_decay) ** int(hold_age)
+
+    if synthetic or n_boundaries < 2:
+        base = min(base, float(cfg.synthetic.max_conf))
+
+    return float(np.clip(base, 0.0, 1.0))
+
+
+def _fit_quadratic_normalized(y: np.ndarray, x: np.ndarray) -> tuple[float, float, float] | None:
+    """Fit ``x = a*y^2 + b*y + c`` using normalized y for numerical stability."""
+    if y.size < 3:
+        return None
+    y_mean = float(np.mean(y))
+    y_std = float(np.std(y))
+    if y_std < 1e-6:
+        return None
+    yn = (y - y_mean) / y_std
+    try:
+        p2, p1, p0 = np.polyfit(yn, x, deg=2)
+    except np.linalg.LinAlgError:
+        return None
+    if not (math.isfinite(p2) and math.isfinite(p1) and math.isfinite(p0)):
+        return None
+    # Expand p2*((y - m)/s)^2 + p1*((y - m)/s) + p0 into pixel-space (a, b, c).
+    inv_s = 1.0 / y_std
+    inv_s2 = inv_s * inv_s
+    a = float(p2 * inv_s2)
+    b = float(-2.0 * p2 * y_mean * inv_s2 + p1 * inv_s)
+    c = float(p2 * y_mean * y_mean * inv_s2 - p1 * y_mean * inv_s + p0)
+    if not (math.isfinite(a) and math.isfinite(b) and math.isfinite(c)):
+        return None
+    return (a, b, c)
+
+
+def fit_boundary_ransac(
+    points: np.ndarray,
+    *,
+    img_height: int,
+    img_width: int,
+    conf: float,
+    cfg: M2Config,
+    rng: np.random.Generator | None = None,
+) -> _FittedBoundary | None:
+    """Filter, resample, and fit a quadratic ``x = f(y)`` with deterministic RANSAC."""
+    geo = cfg.geometry
+    pts = np.asarray(points, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[1] != 2 or pts.shape[0] < int(geo.min_points):
+        return None
+    finite_mask = np.all(np.isfinite(pts), axis=1)
+    pts = pts[finite_mask]
+    if pts.shape[0] < int(geo.min_points):
+        return None
+
+    ys = pts[:, 1]
+    xs = pts[:, 0]
+    y_min = float(np.min(ys))
+    y_max = float(np.max(ys))
+    if (y_max - y_min) < float(geo.min_y_span_frac) * float(img_height):
+        return None
+
+    generator = rng if rng is not None else np.random.default_rng(0)
+    n_pts = pts.shape[0]
+    inlier_thresh = float(geo.ransac_inlier_px)
+    min_inliers = max(3, int(math.ceil(float(geo.ransac_min_inlier_frac) * float(n_pts))))
+
+    best_inliers: np.ndarray | None = None
+    best_count = 0
+    best_residual = math.inf
+
+    # Evaluate deterministic RANSAC trials (plus direct fit fallback when exact).
+    for _ in range(int(geo.ransac_iters)):
+        sample_idx = generator.choice(n_pts, size=3, replace=False)
+        sample_y = ys[sample_idx]
+        if float(np.std(sample_y)) < 1e-6:
+            continue
+        poly_try = _fit_quadratic_normalized(sample_y, xs[sample_idx])
+        if poly_try is None:
+            continue
+        pred_x = np.polyval(poly_try, ys)
+        errs = np.abs(xs - pred_x)
+        inliers = errs <= inlier_thresh
+        count = int(np.sum(inliers))
+        if count == 0:
+            continue
+        mean_err = float(np.mean(errs[inliers]))
+        if count > best_count or (count == best_count and mean_err < best_residual):
+            best_count = count
+            best_inliers = inliers
+            best_residual = mean_err
+
+    if best_inliers is None or best_count < min_inliers:
+        return None
+
+    poly_refit = _fit_quadratic_normalized(ys[best_inliers], xs[best_inliers])
+    if poly_refit is None:
+        return None
+
+    inlier_ys = ys[best_inliers]
+    inlier_xs = xs[best_inliers]
+    residuals = np.abs(inlier_xs - np.polyval(poly_refit, inlier_ys))
+    mean_residual = float(np.mean(residuals))
+
+    y_lo = max(float(np.min(inlier_ys)), float(geo.top_y_frac) * float(img_height - 1))
+    y_hi = min(float(np.max(inlier_ys)), float(geo.bottom_y_frac) * float(img_height - 1))
+    if y_hi <= y_lo:
+        y_lo = float(np.clip(np.min(inlier_ys), 0.0, img_height - 1))
+        y_hi = float(np.clip(np.max(inlier_ys), 0.0, img_height - 1))
+    if (y_hi - y_lo) < 1.0:
+        return None
+
+    sample_y = np.linspace(y_lo, y_hi, int(geo.resample_points), dtype=np.float64)
+    sample_x = np.clip(np.polyval(poly_refit, sample_y), 0.0, float(img_width - 1))
+    resampled = np.stack([sample_x, sample_y], axis=1).astype(np.float32)
+
+    ref_y = float(geo.ref_row_frac) * float(img_height - 1)
+    x_ref = float(np.polyval(poly_refit, ref_y))
+
+    return _FittedBoundary(
+        poly=poly_refit,
+        points=resampled,
+        conf=float(np.clip(conf, 0.0, 1.0)),
+        residual_px=mean_residual,
+        x_ref=x_ref,
+    )
+
+
+def _sample_poly_points(
+    poly: tuple[float, float, float],
+    *,
+    y_lo: float,
+    y_hi: float,
+    img_width: int,
+    img_height: int,
+    n_points: int,
+) -> np.ndarray:
+    y_min = float(np.clip(y_lo, 0.0, img_height - 1))
+    y_max = float(np.clip(y_hi, 0.0, img_height - 1))
+    ys = np.linspace(y_min, y_max, max(2, int(n_points)), dtype=np.float64)
+    xs = np.clip(np.polyval(poly, ys), 0.0, float(img_width - 1))
+    return np.stack([xs, ys], axis=1).astype(np.float32)
+
+
+def build_regions_with_roles(
+    boundaries: list[LaneBoundary],
+    *,
+    img_width: int,
+    img_height: int,
+    ego_ref_x_bottom: float,
+    traffic_side: str,
+    cfg: M2Config,
+) -> tuple[list[LaneRegion], int | None]:
+    """Build adjacent-boundary polygons clipped to the image and assign roles.
+
+    Role rules:
+    - The region containing ``ego_ref_x_bottom`` at ``ref_y`` is ``EGO``.
+    - If ``traffic_side == 'left'``, the region immediately to the RIGHT of EGO
+      is ``OPPOSITE`` and immediately to the LEFT is ``ADJACENT_SAME``.
+    - If ``traffic_side == 'right'``, the region immediately to the LEFT of EGO
+      is ``OPPOSITE`` and immediately to the RIGHT is ``ADJACENT_SAME``.
+    - All other regions (or all regions when no region contains
+      ``ego_ref_x_bottom``) are ``UNKNOWN``.
+    """
+    if len(boundaries) < 2:
+        return [], None
+
+    geo = cfg.geometry
+    ref_y = float(geo.ref_row_frac) * float(img_height - 1)
+    min_width = float(geo.min_region_width_px)
+
+    raw_regions: list[tuple[np.ndarray, int, int, float, float]] = []
+    for i in range(len(boundaries) - 1):
+        b_left = boundaries[i]
+        b_right = boundaries[i + 1]
+        x_l = float(np.polyval(b_left.poly, ref_y))
+        x_r = float(np.polyval(b_right.poly, ref_y))
+        if (x_r - x_l) < min_width:
+            continue
+
+        left_pts = np.copy(b_left.points)
+        right_pts = np.copy(b_right.points)
+        # Ensure top-to-bottom ordering before closing polygon down-left, up-right.
+        left_pts = left_pts[np.argsort(left_pts[:, 1])]
+        right_pts = right_pts[np.argsort(right_pts[:, 1])]
+        # Align top/bottom vertical band so adjacent curves form a clean quad-like strip.
+        band_top = max(float(left_pts[0, 1]), float(right_pts[0, 1]))
+        band_bot = min(float(left_pts[-1, 1]), float(right_pts[-1, 1]))
+        if band_bot <= band_top:
+            band_top = max(0.0, float(geo.top_y_frac) * float(img_height - 1))
+            band_bot = float(geo.bottom_y_frac) * float(img_height - 1)
+
+        poly_l = _sample_poly_points(
+            b_left.poly,  # type: ignore[arg-type]
+            y_lo=band_top,
+            y_hi=band_bot,
+            img_width=img_width,
+            img_height=img_height,
+            n_points=geo.resample_points,
+        )
+        poly_r = _sample_poly_points(
+            b_right.poly,  # type: ignore[arg-type]
+            y_lo=band_top,
+            y_hi=band_bot,
+            img_width=img_width,
+            img_height=img_height,
+            n_points=geo.resample_points,
+        )
+        polygon = np.concatenate([poly_l, poly_r[::-1]], axis=0).astype(np.float32)
+        polygon[:, 0] = np.clip(polygon[:, 0], 0.0, float(img_width - 1))
+        polygon[:, 1] = np.clip(polygon[:, 1], 0.0, float(img_height - 1))
+        raw_regions.append((polygon, b_left.idx, b_right.idx, x_l, x_r))
+
+    if not raw_regions:
+        return [], None
+
+    ego_list_idx: int | None = None
+    for idx, (_poly, _li, _ri, x_l, x_r) in enumerate(raw_regions):
+        if x_l <= ego_ref_x_bottom <= x_r:
+            ego_list_idx = idx
+            break
+
+    if traffic_side == "left":
+        opp_idx = None if ego_list_idx is None else ego_list_idx + 1
+        adj_idx = None if ego_list_idx is None else ego_list_idx - 1
+    elif traffic_side == "right":
+        opp_idx = None if ego_list_idx is None else ego_list_idx - 1
+        adj_idx = None if ego_list_idx is None else ego_list_idx + 1
+    else:
+        raise ValueError(f"Unsupported traffic_side: {traffic_side!r}")
+
+    regions: list[LaneRegion] = []
+    for idx, (polygon, left_b_idx, right_b_idx, _x_l, _x_r) in enumerate(raw_regions):
+        if idx == ego_list_idx:
+            role = "EGO"
+        elif idx == opp_idx:
+            role = "OPPOSITE"
+        elif idx == adj_idx:
+            role = "ADJACENT_SAME"
+        else:
+            role = "UNKNOWN"
+        regions.append(
+            LaneRegion(
+                region_id=idx,
+                polygon=polygon,
+                left_boundary=left_b_idx,
+                right_boundary=right_b_idx,
+                role=role,
+            )
+        )
+
+    return regions, ego_list_idx
+
+
+def build_synthetic_corridor(
+    *,
+    img_width: int,
+    img_height: int,
+    ego_ref_x_bottom: float,
+    cfg: M2Config,
+    n_real_boundaries: int = 0,
+    mean_exist_conf: float = 0.0,
+) -> tuple[list[LaneBoundary], list[LaneRegion], int, float]:
+    """Synthesize a low-confidence virtual ego corridor around ``ego_ref_x_bottom``."""
+    syn = cfg.synthetic
+    y_top = float(np.clip(syn.top_y_frac * (img_height - 1), 0.0, img_height - 1))
+    y_bot = float(np.clip(syn.bottom_y_frac * (img_height - 1), 0.0, img_height - 1))
+    if y_bot <= y_top:
+        y_bot = float(img_height - 1)
+
+    top_hw = float(syn.top_half_width_frac) * float(img_width)
+    bot_hw = float(syn.bottom_half_width_frac) * float(img_width)
+    cx = float(np.clip(ego_ref_x_bottom, 0.0, img_width - 1))
+
+    x_tl = float(np.clip(cx - top_hw, 0.0, img_width - 1))
+    x_tr = float(np.clip(cx + top_hw, 0.0, img_width - 1))
+    x_bl = float(np.clip(cx - bot_hw, 0.0, img_width - 1))
+    x_br = float(np.clip(cx + bot_hw, 0.0, img_width - 1))
+
+    dy = max(1.0, y_bot - y_top)
+    m_l = (x_bl - x_tl) / dy
+    c_l = x_tl - m_l * y_top
+    m_r = (x_br - x_tr) / dy
+    c_r = x_tr - m_r * y_top
+
+    n_pts = cfg.geometry.resample_points
+    left_poly = (0.0, float(m_l), float(c_l))
+    right_poly = (0.0, float(m_r), float(c_r))
+    left_pts = _sample_poly_points(
+        left_poly,
+        y_lo=y_top,
+        y_hi=y_bot,
+        img_width=img_width,
+        img_height=img_height,
+        n_points=n_pts,
+    )
+    right_pts = _sample_poly_points(
+        right_poly,
+        y_lo=y_top,
+        y_hi=y_bot,
+        img_width=img_width,
+        img_height=img_height,
+        n_points=n_pts,
+    )
+
+    lane_conf = compute_lane_conf(
+        mean_exist_conf=mean_exist_conf,
+        n_boundaries=n_real_boundaries,
+        mean_residual_px=0.0 if n_real_boundaries > 0 else math.inf,
+        mean_shift_px=None,
+        hold_age=0,
+        synthetic=True,
+        cfg=cfg,
+    )
+
+    boundaries = [
+        LaneBoundary(idx=0, points=left_pts, poly=left_poly, conf=lane_conf, synthetic=True),
+        LaneBoundary(idx=1, points=right_pts, poly=right_poly, conf=lane_conf, synthetic=True),
+    ]
+    polygon = np.concatenate([left_pts, right_pts[::-1]], axis=0).astype(np.float32)
+    regions = [
+        LaneRegion(
+            region_id=0,
+            polygon=polygon,
+            left_boundary=0,
+            right_boundary=1,
+            role="EGO",
+        )
+    ]
+    return boundaries, regions, 0, lane_conf
+
+
+class LaneStructureEstimator:
+    """Stateful lane structure builder with smoothing, hold/decay, and fallback."""
+
+    def __init__(self, cfg: M2Config, *, traffic_side: str = "left") -> None:
+        self.cfg = cfg
+        self.traffic_side = traffic_side
+        self._last_polys: list[tuple[float, float, float]] | None = None
+        self._last_x_ref: list[float] | None = None
+        self._last_y_bounds: list[tuple[float, float]] | None = None
+        self._last_boundaries: list[LaneBoundary] | None = None
+        self._last_regions: list[LaneRegion] | None = None
+        self._last_ego_region_id: int | None = None
+        self._last_base_conf: float = 0.0
+        self._last_backend: str = ""
+        self._hold_age: int = 0
+
+    def reset(self) -> None:
+        """Clear temporal smoothing and held-lane state."""
+        self._last_polys = None
+        self._last_x_ref = None
+        self._last_y_bounds = None
+        self._last_boundaries = None
+        self._last_regions = None
+        self._last_ego_region_id = None
+        self._last_base_conf = 0.0
+        self._last_backend = ""
+        self._hold_age = 0
+
+    def update(
+        self,
+        raw_lanes: RawLanes,
+        *,
+        frame_id: int,
+        t: float,
+        img_width: int,
+        img_height: int,
+        ego_ref_x_bottom: float | None = None,
+        latency_ms: float | None = None,
+    ) -> M2Output:
+        """Convert ``raw_lanes`` into a smoothed, role-assigned :class:`M2Output`."""
+        ego_x = float((img_width - 1) / 2.0) if ego_ref_x_bottom is None else float(ego_ref_x_bottom)
+        lat = float(raw_lanes.latency_ms if latency_ms is None else latency_ms)
+        lat = max(0.0, lat)
+        geo = self.cfg.geometry
+        ref_y = float(geo.ref_row_frac) * float(img_height - 1)
+
+        fitted: list[_FittedBoundary] = []
+        for idx, (pts, conf) in enumerate(zip(raw_lanes.lanes, raw_lanes.confidences)):
+            fb = fit_boundary_ransac(
+                pts,
+                img_height=img_height,
+                img_width=img_width,
+                conf=float(conf),
+                cfg=self.cfg,
+                rng=np.random.default_rng(idx),
+            )
+            if fb is not None:
+                fitted.append(fb)
+
+        fitted.sort(key=lambda b: b.x_ref)
+
+        # Case 1: Enough usable boundaries detected.
+        if len(fitted) >= 2:
+            cur_x_ref = [b.x_ref for b in fitted]
+            mean_shift_px: float | None = None
+            smoothed_polys: list[tuple[float, float, float]] = []
+
+            if self._last_polys is not None and self._last_x_ref is not None:
+                if len(self._last_x_ref) == len(cur_x_ref):
+                    shifts = [abs(a - b) for a, b in zip(cur_x_ref, self._last_x_ref)]
+                    mean_shift_px = float(np.mean(shifts))
+                    if mean_shift_px > float(geo.scene_change_px):
+                        # Abrupt scene change: reset smoothing state.
+                        self._last_polys = None
+                        self._last_x_ref = None
+                        smoothed_polys = [b.poly for b in fitted]
+                    else:
+                        alpha = float(geo.ema_alpha)
+                        for b, prev_poly in zip(fitted, self._last_polys):
+                            p_s = tuple(
+                                alpha * float(c_new) + (1.0 - alpha) * float(c_old)
+                                for c_new, c_old in zip(b.poly, prev_poly)
+                            )
+                            smoothed_polys.append((p_s[0], p_s[1], p_s[2]))
+                else:
+                    # Boundary count changed: compute shift against nearest previous lane if any.
+                    mean_shift_px = float(
+                        np.mean([min(abs(cx - px) for px in self._last_x_ref) for cx in cur_x_ref])
+                    )
+                    self._last_polys = None
+                    self._last_x_ref = None
+                    smoothed_polys = [b.poly for b in fitted]
+            else:
+                smoothed_polys = [b.poly for b in fitted]
+
+            # Build smoothed boundaries sorted left-to-right at ref_y.
+            y_bounds = [(float(b.points[0, 1]), float(b.points[-1, 1])) for b in fitted]
+            order = sorted(range(len(fitted)), key=lambda i: float(np.polyval(smoothed_polys[i], ref_y)))
+            boundaries: list[LaneBoundary] = []
+            ordered_polys: list[tuple[float, float, float]] = []
+            ordered_x_ref: list[float] = []
+            ordered_y_bounds: list[tuple[float, float]] = []
+
+            for out_idx, orig_i in enumerate(order):
+                poly = smoothed_polys[orig_i]
+                y_lo, y_hi = y_bounds[orig_i]
+                pts_s = _sample_poly_points(
+                    poly,
+                    y_lo=y_lo,
+                    y_hi=y_hi,
+                    img_width=img_width,
+                    img_height=img_height,
+                    n_points=geo.resample_points,
+                )
+                boundaries.append(
+                    LaneBoundary(
+                        idx=out_idx,
+                        points=pts_s,
+                        poly=poly,
+                        conf=fitted[orig_i].conf,
+                        synthetic=False,
+                    )
+                )
+                ordered_polys.append(poly)
+                ordered_x_ref.append(float(np.polyval(poly, ref_y)))
+                ordered_y_bounds.append((y_lo, y_hi))
+
+            regions, ego_region_id = build_regions_with_roles(
+                boundaries,
+                img_width=img_width,
+                img_height=img_height,
+                ego_ref_x_bottom=ego_x,
+                traffic_side=self.traffic_side,
+                cfg=self.cfg,
+            )
+
+            mean_exist = float(np.mean([b.conf for b in fitted]))
+            mean_res = float(np.mean([b.residual_px for b in fitted]))
+            lane_conf = compute_lane_conf(
+                mean_exist_conf=mean_exist,
+                n_boundaries=len(boundaries),
+                mean_residual_px=mean_res,
+                mean_shift_px=mean_shift_px,
+                hold_age=0,
+                synthetic=False,
+                cfg=self.cfg,
+            )
+
+            self._last_polys = ordered_polys
+            self._last_x_ref = ordered_x_ref
+            self._last_y_bounds = ordered_y_bounds
+            self._last_boundaries = boundaries
+            self._last_regions = regions
+            self._last_ego_region_id = ego_region_id
+            self._last_base_conf = lane_conf
+            self._last_backend = raw_lanes.backend
+            self._hold_age = 0
+
+            return M2Output(
+                frame_id=frame_id,
+                t=t,
+                boundaries=boundaries,
+                regions=regions,
+                ego_region_id=ego_region_id,
+                lane_conf=lane_conf,
+                ego_ref_x_bottom=ego_x,
+                synthetic=False,
+                backend=raw_lanes.backend,
+                age_frames=0,
+                latency_ms=lat,
+                ok=True,
+            )
+
+        # Case 2: Fewer than 2 usable boundaries -> hold last good with decay.
+        if (
+            self._last_boundaries is not None
+            and self._last_regions is not None
+            and self._hold_age < int(self.cfg.hold_frames)
+        ):
+            self._hold_age += 1
+            decayed_conf = float(
+                np.clip(self._last_base_conf * (float(geo.hold_decay) ** self._hold_age), 0.0, 1.0)
+            )
+            return M2Output(
+                frame_id=frame_id,
+                t=t,
+                boundaries=list(self._last_boundaries),
+                regions=list(self._last_regions),
+                ego_region_id=self._last_ego_region_id,
+                lane_conf=decayed_conf,
+                ego_ref_x_bottom=ego_x,
+                synthetic=False,
+                backend=self._last_backend or raw_lanes.backend,
+                age_frames=self._hold_age,
+                latency_ms=lat,
+                ok=True,
+            )
+
+        # Case 3: Hold expired (or no prior good lanes) -> synthetic corridor.
+        self.reset()
+        mean_exist = float(np.mean([b.conf for b in fitted])) if fitted else 0.0
+        syn_bounds, syn_regions, syn_ego_id, syn_conf = build_synthetic_corridor(
+            img_width=img_width,
+            img_height=img_height,
+            ego_ref_x_bottom=ego_x,
+            cfg=self.cfg,
+            n_real_boundaries=len(fitted),
+            mean_exist_conf=mean_exist,
+        )
+        return M2Output(
+            frame_id=frame_id,
+            t=t,
+            boundaries=syn_bounds,
+            regions=syn_regions,
+            ego_region_id=syn_ego_id,
+            lane_conf=syn_conf,
+            ego_ref_x_bottom=ego_x,
+            synthetic=True,
+            backend=raw_lanes.backend,
+            age_frames=0,
+            latency_ms=lat,
+            ok=True,
+        )

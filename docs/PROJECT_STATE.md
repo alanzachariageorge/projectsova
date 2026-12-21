@@ -1,6 +1,6 @@
 # SOVA project state
 Last updated: 2026-12-21
-Current day: 6
+Current day: 7
 
 ## Day log
 | Day | Scope | Status | Tag | Notes |
@@ -11,7 +11,7 @@ Current day: 6
 | 4 | M1 detection | done | day04 | YOLOv8n `VehicleDetector`, far-ROI NMS, overlay, `m1-demo`, `benchmark_m1.py`, `export_onnx.py`, 81 tests pass |
 | 5 | M1 tracking | done | day05 | `configs/bytetrack.yaml`, `VehicleTracker` (`BYTETracker`), `VehiclePerception`, `m1-run`, `tools/m1_stats.py`, `docs/ARCHITECTURE.md`, 89 tests pass |
 | 6 | M2 UFLD-v2 backend | done | day06 | Vendored UFLD-v2 (`third_party/ufld_v2/`), `models/culane_res18.pth` downloaded, `UFLDv2Backend`, `m2-demo`, `docs/M2_UFLD_ASSESSMENT.md`, 99 tests pass |
-| 7 | M2 lane structure + fallback | todo | | |
+| 7 | M2 lane structure + fallback | done | day07 | `classical_backend.py`, `geometry.py`, `module.py` (`LaneUnderstanding`), `m2-demo --backend auto`, 115 tests pass |
 | 8 | Calibration + ground plane | todo | | |
 | 9 | M3 association + fused distance | todo | | |
 | 10 | M3 Kalman, v_rel, TTC, ego speed | todo | | |
@@ -39,6 +39,8 @@ Current day: 6
 - 2026-12-20 - Kept `configs/default.yaml` unchanged for Day 5; `configs/bytetrack.yaml` carries Ultralytics `8.4.249` defaults and runtime overrides inject `config.m1.conf`, `track_buffer`, and `match_thresh`. Retained recently lost activated tracks in `VehicleTracker` metadata for `config.m3.recent_lost_window_s` even if `BYTETracker` evicts them earlier (`track_buffer`).
 - 2026-12-21 - Vendored minimal inference-only UFLD-v2 files into `third_party/ufld_v2/` (commit `c903880678454dfd9b55a63022368db05c00bc6d`, MIT), skipping DALI, `my_interp/build.sh`, and training deps; isolated loader avoids `model` namespace collisions and uses `weights=None` + `device` instead of hardcoded `pretrained=True` / `.cuda()`. Installed `gdown 7.0.0` into `.venv` to download `models/culane_res18.pth`.
 - 2026-12-21 - Kept `configs/default.yaml` and `src/sova/types.py` unchanged for Day 6; `RawLanes` is internal to `sova.m2_lane`. Fixed `m2_demo_command` to call `create_source(..., mode=...)` and `src.properties().frame_count` matching `sources.py`.
+- 2026-12-21 - Added `m2.{geometry,synthetic,confidence,classical}` config sub-sections to `configs/default.yaml`, `src/sova/config.py`, and `docs/INTERFACES.md` section 5 so all Day 7 M2 parameters live in config with no magic numbers. Kept `src/sova/types.py` unchanged.
+- 2026-12-21 - Reshaped `cv2.HoughLinesP` output with `np.asarray(lines, dtype=np.float64).reshape(-1, 4)` in `ClassicalLaneBackend` after OpenCV 5.1.0 returned shape `(N, 4)` instead of `(N, 1, 4)`. Routed `m2-demo` CLI to `sova.m2_lane.module.m2_demo_command` (default `--backend auto`), leaving `ufld_backend.py` intact for Day 6 tests.
 
 ## Parameters changed from configs/default.yaml (value - evidence)
 
@@ -49,7 +51,11 @@ Current day: 6
   - `FileSource (synthetic 720p)` 1280x720 (150 frames, container fps=30.00): 422.7 FPS, mean=2.34 ms, p50=2.04 ms, p95=4.03 ms, drops=0.
   - Camera index 0: not detected / failed to open (skipped).
 - Replay CLI smoke check (`video1.mp4`, deterministic, 30 frames): avg FPS=831.8, read mean=1.36 ms, p50=0.94 ms, p95=2.97 ms.
-- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `99 passed in 10.33s` (includes Day 3 fuzz test, Day 4 YOLOv8n test, Day 5 ByteTrack tests, and Day 6 UFLD-v2 tests including real-weights smoke test; stub test count decreased by 1 when `m2-demo` became active).
+- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `115 passed in 10.72s` (includes Day 3 fuzz test, Day 4 YOLOv8n test, Day 5 ByteTrack tests, Day 6 UFLD-v2 tests including real-weights smoke test, and Day 7 M2 classical/geometry/module tests).
+- Day 7 `m2-demo` headless checks (`docs/ARCHITECTURE.md`, CPU, `torch 2.16.0+cpu`, OpenCV 5.1.0):
+  - `video5.mp4` (`--backend auto --deterministic --max-frames 10`): `backend=ufld_v2 fallback=False avg_fps=2.54 real_lanes=0.0% mean_conf=0.075`, `m2_total mean=394.34ms p50=391.91ms p95=415.46ms` (fell back to synthetic corridor honestly).
+  - `video5.mp4` (`--backend classical --deterministic --max-frames 30`): `backend=classical fallback=False avg_fps=18.60 real_lanes=100.0% mean_conf=0.761`, `m2_total mean=53.75ms p50=58.75ms p95=70.94ms`.
+  - `video3.mp4` (`--backend classical --deterministic --max-frames 30`): `backend=classical fallback=False avg_fps=19.76 real_lanes=100.0% mean_conf=0.745`, `m2_total mean=50.60ms p50=48.42ms p95=84.77ms`.
 - Day 6 weights: `models/culane_res18.pth` (`825,264,756` bytes, downloaded via `gdown 7.0.0` from official README Google Drive link; gitignored).
 - Day 6 UFLD-v2 reality check (`docs/M2_UFLD_ASSESSMENT.md`, CPU, `torch 2.16.0+cpu`, 15 evenly spaced frames/clip, `14` on `video2.mp4`, `init+warmup=11.99s`):
   - `video1.mp4` (848x478): lanes/f=`1.60`, `>=1=73.3%`, `>=2=60.0%`, mean_conf=`0.790`, total=`505.3ms` (p50 `499.1`, p95 `595.4`), avg_fps=`1.98`
@@ -88,12 +94,14 @@ Current day: 6
 - UFLD-v2 alone runs at `1.35–2.35 FPS` (`426–743 ms/frame`) on this CPU-only laptop, far below the proposed 10 FPS / 300 ms p95 target; night/dusk/rain/glare clips are not present in `data/raw/` (not tested).
 - All current `data/raw/` clips have heavy motorcycle mirror/helmet/arm occlusion, and `video4.mp4` (`720x1280`) is rotated 90° sideways; UFLD-v2 produces overconfident false positives (`~0.80` exist prob) on rider/vehicle edges.
 - `onnxruntime` is not installed in `.venv`, so the optional UFLD-v2 ONNX Runtime path was not runtime-tested.
+- Day 7 `ClassicalLaneBackend` locks onto high-contrast rider helmet/visor and mirror occlusion edges on current `video3.mp4` and `video5.mp4` clips (`mean_conf=0.745–0.761` on false edges); unobstructed clips are needed to evaluate true lane geometry and calibrate `m2.classical.*` and `m2.confidence.*` weights.
+- Day 7 `m2-demo --backend auto --show` interactive OpenCV GUI was not visually verified in this session (ran headless `--deterministic`; checked saved screenshots in `logs/`).
 
 ## BLOCKERS (needs a human)
 
 ## Next-day first steps
-- Day 7: M2 lane structure, regions, ego lane, honest `lane_conf`, and classical fallback (`src/sova/m2_lane/geometry.py`, `classical_backend.py`, `module.py`, `m2-demo --backend auto`).
-- Optional human step: run the Part D Audit prompt in a fresh conversation after Day 6, and re-record unobstructed clips (plus rotate/replace `video4.mp4`).
+- Day 8: Camera calibration and ground-plane geometry (`src/sova/m3_spatial/calibration.py`, `ground_plane.py`, `calibrate` CLI, `docs/CALIBRATION.md`), and wire calibrated `ego_ref_x_bottom` into `LaneUnderstanding.process()` (keeping camera centre as fallback).
+- Human prep before Day 8: capture 20+ chessboard photos (9x6 inner corners), measure camera height/lateral offset, and record a straight flat road clip with markers at 10–50 m; also re-record unobstructed clips for honest M2 validation.
 
 ## Command cheat sheet
 python -m sova doctor
@@ -102,7 +110,8 @@ python -m sova replay data/raw/test_cam.mp4 --show
 python -m sova output-test --transport loopback --sequence G,R,W --hold 1
 python -m sova m1-demo --source data/raw/video3.mp4 --show
 python -m sova m1-run data/raw/video3.mp4 --out logs/m1_video3.jsonl --show
-python -m sova m2-demo --source data/raw/video5.mp4 --backend ufld --show
+python -m sova m2-demo --source data/raw/video5.mp4 --backend auto --show
+python -m sova m2-demo --source data/raw/video5.mp4 --backend classical --show
 python tools/m1_stats.py logs/m1_video3.jsonl
 python tools/benchmark_io.py
 python tools/benchmark_m1.py --video data/raw/video3.mp4 --max-frames 30
