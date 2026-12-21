@@ -121,7 +121,13 @@ def build_parser() -> argparse.ArgumentParser:
     m2d.add_argument(
         "--deterministic",
         action="store_true",
-        help="Read every frame as fast as possible (no realtime pacing)",
+        help="Read every frame as fast as possible (no realtime 1x frame-skipping)",
+    )
+    m2d.add_argument(
+        "--speed",
+        type=float,
+        default=1.0,
+        help="Playback speed multiplier for non-deterministic file playback (default: 1.0)",
     )
     m2d.add_argument("--max-frames", type=int, default=None, help="Stop after N frames")
     m2d.add_argument(
@@ -247,6 +253,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             backend=args.backend,
             show=args.show,
             deterministic=args.deterministic,
+            speed=args.speed,
             max_frames=args.max_frames,
             save_screenshots=args.save_screenshots,
             screenshot_count=args.screenshot_count,

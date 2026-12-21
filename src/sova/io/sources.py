@@ -223,6 +223,25 @@ class FileSource(FrameSource):
             source_id=self.source_id,
         )
 
+    def skip_to_frame(self, target_idx: int) -> None:
+        """Advance video position to ``target_idx`` to preserve 1x wall-clock playback."""
+        if self._cap is None or self._props is None:
+            raise RuntimeError("FileSource is not open")
+        target = int(target_idx)
+        if target <= self._frame_idx:
+            return
+        if self._props.frame_count is not None:
+            target = min(target, self._props.frame_count)
+        gap = target - self._frame_idx
+        if gap <= 12:
+            for _ in range(gap):
+                if not self._cap.grab():
+                    break
+                self._frame_idx += 1
+        else:
+            self._cap.set(cv2.CAP_PROP_POS_FRAMES, float(target))
+            self._frame_idx = target
+
     def close(self) -> None:
         if self._cap is not None:
             self._cap.release()

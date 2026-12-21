@@ -69,6 +69,11 @@ class M2GeometryConfig:
     ransac_iters: int
     ransac_inlier_px: float
     ransac_min_inlier_frac: float
+    max_raw_residual_px: float
+    min_abs_slope: float
+    max_chord_dev_frac: float
+    dup_merge_px: float
+    cross_check_top_frac: float
     ema_alpha: float
     scene_change_px: float
     hold_decay: float
@@ -97,11 +102,20 @@ class M2ConfidenceConfig:
 
 @dataclass(frozen=True)
 class M2ClassicalConfig:
-    clahe_clip_limit: float
-    clahe_tile_grid: int
-    blur_ksize: int
-    canny_low: int
-    canny_high: int
+    proc_width: int
+    ridge_offset_frac_narrow: float
+    ridge_offset_frac_wide: float
+    flank_max_sat: float
+    white_ridge_min: float
+    white_val_min: int
+    white_sat_max: int
+    yellow_ridge_min: float
+    yellow_hue_min: int
+    yellow_hue_max: int
+    yellow_sat_min: int
+    yellow_val_min: int
+    density_window_px: int
+    density_max_frac: float
     roi_top_y_frac: float
     roi_bottom_y_frac: float
     roi_top_half_width_frac: float
@@ -113,8 +127,10 @@ class M2ClassicalConfig:
     hough_max_line_gap: int
     min_abs_slope: float
     max_abs_slope: float
-    cluster_x_gap_px: float
-    cluster_min_total_length_px: float
+    cluster_x_gap_frac: float
+    cluster_slope_ratio_max: float
+    cluster_min_length_frac: float
+    cluster_max_residual_frac: float
     max_conf: float
     sample_points: int
 
@@ -456,6 +472,11 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
             "ransac_iters",
             "ransac_inlier_px",
             "ransac_min_inlier_frac",
+            "max_raw_residual_px",
+            "min_abs_slope",
+            "max_chord_dev_frac",
+            "dup_merge_px",
+            "cross_check_top_frac",
             "ema_alpha",
             "scene_change_px",
             "hold_decay",
@@ -485,6 +506,17 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
             "m2.geometry.ransac_min_inlier_frac",
             gt_zero=True,
             max_value=1.0,
+        ),
+        max_raw_residual_px=_as_float(
+            geo_d["max_raw_residual_px"], "m2.geometry.max_raw_residual_px", gt_zero=True
+        ),
+        min_abs_slope=_as_float(geo_d["min_abs_slope"], "m2.geometry.min_abs_slope", min_value=0.0),
+        max_chord_dev_frac=_as_float(
+            geo_d["max_chord_dev_frac"], "m2.geometry.max_chord_dev_frac", gt_zero=True, max_value=1.0
+        ),
+        dup_merge_px=_as_float(geo_d["dup_merge_px"], "m2.geometry.dup_merge_px", min_value=0.0),
+        cross_check_top_frac=_as_float(
+            geo_d["cross_check_top_frac"], "m2.geometry.cross_check_top_frac", min_value=0.0, max_value=1.0
         ),
         ema_alpha=_as_float(geo_d["ema_alpha"], "m2.geometry.ema_alpha", gt_zero=True, max_value=1.0),
         scene_change_px=_as_float(geo_d["scene_change_px"], "m2.geometry.scene_change_px", gt_zero=True),
@@ -556,11 +588,20 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
     _check_keys(
         cls_d,
         {
-            "clahe_clip_limit",
-            "clahe_tile_grid",
-            "blur_ksize",
-            "canny_low",
-            "canny_high",
+            "proc_width",
+            "ridge_offset_frac_narrow",
+            "ridge_offset_frac_wide",
+            "flank_max_sat",
+            "white_ridge_min",
+            "white_val_min",
+            "white_sat_max",
+            "yellow_ridge_min",
+            "yellow_hue_min",
+            "yellow_hue_max",
+            "yellow_sat_min",
+            "yellow_val_min",
+            "density_window_px",
+            "density_max_frac",
             "roi_top_y_frac",
             "roi_bottom_y_frac",
             "roi_top_half_width_frac",
@@ -572,20 +613,15 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
             "hough_max_line_gap",
             "min_abs_slope",
             "max_abs_slope",
-            "cluster_x_gap_px",
-            "cluster_min_total_length_px",
+            "cluster_x_gap_frac",
+            "cluster_slope_ratio_max",
+            "cluster_min_length_frac",
+            "cluster_max_residual_frac",
             "max_conf",
             "sample_points",
         },
         "m2.classical",
     )
-    blur_ksize = _as_int(cls_d["blur_ksize"], "m2.classical.blur_ksize", min_value=1)
-    if blur_ksize % 2 == 0:
-        raise ConfigError(f"m2.classical.blur_ksize: must be odd, got {blur_ksize}")
-    canny_low = _as_int(cls_d["canny_low"], "m2.classical.canny_low", min_value=0)
-    canny_high = _as_int(cls_d["canny_high"], "m2.classical.canny_high", min_value=1)
-    if canny_high <= canny_low:
-        raise ConfigError("m2.classical: canny_high must be > canny_low")
     roi_top = _as_float(cls_d["roi_top_y_frac"], "m2.classical.roi_top_y_frac", min_value=0.0, max_value=1.0)
     roi_bot = _as_float(cls_d["roi_bottom_y_frac"], "m2.classical.roi_bottom_y_frac", min_value=0.0, max_value=1.0)
     if roi_bot <= roi_top:
@@ -594,12 +630,33 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
     max_slope = _as_float(cls_d["max_abs_slope"], "m2.classical.max_abs_slope", gt_zero=True)
     if max_slope <= min_slope:
         raise ConfigError("m2.classical: max_abs_slope must be > min_abs_slope")
+    y_hmin = _as_int(cls_d["yellow_hue_min"], "m2.classical.yellow_hue_min", min_value=0, max_value=179)
+    y_hmax = _as_int(cls_d["yellow_hue_max"], "m2.classical.yellow_hue_max", min_value=0, max_value=179)
+    if y_hmax < y_hmin:
+        raise ConfigError("m2.classical: yellow_hue_max must be >= yellow_hue_min")
     m2_cls = M2ClassicalConfig(
-        clahe_clip_limit=_as_float(cls_d["clahe_clip_limit"], "m2.classical.clahe_clip_limit", gt_zero=True),
-        clahe_tile_grid=_as_int(cls_d["clahe_tile_grid"], "m2.classical.clahe_tile_grid", min_value=1),
-        blur_ksize=blur_ksize,
-        canny_low=canny_low,
-        canny_high=canny_high,
+        proc_width=_as_int(cls_d["proc_width"], "m2.classical.proc_width", min_value=64),
+        ridge_offset_frac_narrow=_as_float(
+            cls_d["ridge_offset_frac_narrow"], "m2.classical.ridge_offset_frac_narrow", gt_zero=True, max_value=0.25
+        ),
+        ridge_offset_frac_wide=_as_float(
+            cls_d["ridge_offset_frac_wide"], "m2.classical.ridge_offset_frac_wide", gt_zero=True, max_value=0.25
+        ),
+        flank_max_sat=_as_float(
+            cls_d["flank_max_sat"], "m2.classical.flank_max_sat", min_value=0.0, max_value=255.0
+        ),
+        white_ridge_min=_as_float(cls_d["white_ridge_min"], "m2.classical.white_ridge_min", min_value=0.0),
+        white_val_min=_as_int(cls_d["white_val_min"], "m2.classical.white_val_min", min_value=0, max_value=255),
+        white_sat_max=_as_int(cls_d["white_sat_max"], "m2.classical.white_sat_max", min_value=0, max_value=255),
+        yellow_ridge_min=_as_float(cls_d["yellow_ridge_min"], "m2.classical.yellow_ridge_min", min_value=0.0),
+        yellow_hue_min=y_hmin,
+        yellow_hue_max=y_hmax,
+        yellow_sat_min=_as_int(cls_d["yellow_sat_min"], "m2.classical.yellow_sat_min", min_value=0, max_value=255),
+        yellow_val_min=_as_int(cls_d["yellow_val_min"], "m2.classical.yellow_val_min", min_value=0, max_value=255),
+        density_window_px=_as_int(cls_d["density_window_px"], "m2.classical.density_window_px", min_value=3),
+        density_max_frac=_as_float(
+            cls_d["density_max_frac"], "m2.classical.density_max_frac", gt_zero=True, max_value=1.0
+        ),
         roi_top_y_frac=roi_top,
         roi_bottom_y_frac=roi_bot,
         roi_top_half_width_frac=_as_float(
@@ -619,9 +676,17 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
         ),
         min_abs_slope=min_slope,
         max_abs_slope=max_slope,
-        cluster_x_gap_px=_as_float(cls_d["cluster_x_gap_px"], "m2.classical.cluster_x_gap_px", gt_zero=True),
-        cluster_min_total_length_px=_as_float(
-            cls_d["cluster_min_total_length_px"], "m2.classical.cluster_min_total_length_px", gt_zero=True
+        cluster_x_gap_frac=_as_float(
+            cls_d["cluster_x_gap_frac"], "m2.classical.cluster_x_gap_frac", gt_zero=True, max_value=1.0
+        ),
+        cluster_slope_ratio_max=_as_float(
+            cls_d["cluster_slope_ratio_max"], "m2.classical.cluster_slope_ratio_max", min_value=1.0
+        ),
+        cluster_min_length_frac=_as_float(
+            cls_d["cluster_min_length_frac"], "m2.classical.cluster_min_length_frac", gt_zero=True, max_value=2.0
+        ),
+        cluster_max_residual_frac=_as_float(
+            cls_d["cluster_max_residual_frac"], "m2.classical.cluster_max_residual_frac", gt_zero=True, max_value=1.0
         ),
         max_conf=_as_float(cls_d["max_conf"], "m2.classical.max_conf", min_value=0.0, max_value=1.0),
         sample_points=_as_int(cls_d["sample_points"], "m2.classical.sample_points", min_value=2),

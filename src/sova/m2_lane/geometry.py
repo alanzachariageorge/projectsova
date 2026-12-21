@@ -33,6 +33,13 @@ class _FittedBoundary:
     conf: float
     residual_px: float
     x_ref: float
+    y_lo: float
+    y_hi: float
+
+    @property
+    def quality_score(self) -> float:
+        span = max(1.0, self.y_hi - self.y_lo)
+        return self.conf * span / (1.0 + self.residual_px)
 
 
 def compute_lane_conf(
@@ -183,6 +190,8 @@ def fit_boundary_ransac(
     inlier_xs = xs[best_inliers]
     residuals = np.abs(inlier_xs - np.polyval(poly_refit, inlier_ys))
     mean_residual = float(np.mean(residuals))
+    if mean_residual > float(geo.max_raw_residual_px):
+        return None
 
     y_lo = max(float(np.min(inlier_ys)), float(geo.top_y_frac) * float(img_height - 1))
     y_hi = min(float(np.max(inlier_ys)), float(geo.bottom_y_frac) * float(img_height - 1))
@@ -192,8 +201,25 @@ def fit_boundary_ransac(
     if (y_hi - y_lo) < 1.0:
         return None
 
+    # Reject near-horizontal lines (e.g. grass/wall edges across the frame).
+    x_top = float(np.polyval(poly_refit, y_lo))
+    x_bot = float(np.polyval(poly_refit, y_hi))
+    dx_chord = abs(x_bot - x_top)
+    dy_chord = y_hi - y_lo
+    if dx_chord > 1e-3 and (dy_chord / dx_chord) < float(geo.min_abs_slope):
+        return None
+
     sample_y = np.linspace(y_lo, y_hi, int(geo.resample_points), dtype=np.float64)
-    sample_x = np.clip(np.polyval(poly_refit, sample_y), 0.0, float(img_width - 1))
+    sample_x_raw = np.polyval(poly_refit, sample_y)
+
+    # Reject wild U/S-shaped curves whose deviation from the chord is excessive.
+    t_frac = (sample_y - y_lo) / max(1.0, dy_chord)
+    chord_x = x_top + t_frac * (x_bot - x_top)
+    max_dev = float(np.max(np.abs(sample_x_raw - chord_x)))
+    if max_dev > float(geo.max_chord_dev_frac) * float(img_width):
+        return None
+
+    sample_x = np.clip(sample_x_raw, 0.0, float(img_width - 1))
     resampled = np.stack([sample_x, sample_y], axis=1).astype(np.float32)
 
     ref_y = float(geo.ref_row_frac) * float(img_height - 1)
@@ -205,7 +231,63 @@ def fit_boundary_ransac(
         conf=float(np.clip(conf, 0.0, 1.0)),
         residual_px=mean_residual,
         x_ref=x_ref,
+        y_lo=y_lo,
+        y_hi=y_hi,
     )
+
+
+def _suppress_duplicates_and_crossings(
+    fitted: list[_FittedBoundary],
+    *,
+    img_height: int,
+    cfg: M2Config,
+) -> list[_FittedBoundary]:
+    """Suppress duplicate overlapping lanes and boundaries that cross in near-field."""
+    if len(fitted) <= 1:
+        return list(fitted)
+
+    geo = cfg.geometry
+    dup_px = float(geo.dup_merge_px)
+    cross_top = float(geo.cross_check_top_frac) * float(img_height - 1)
+    cross_bot = float(img_height - 1)
+
+    ranked = sorted(fitted, key=lambda b: b.quality_score, reverse=True)
+    kept: list[_FittedBoundary] = []
+
+    for cand in ranked:
+        conflict = False
+        for existing in kept:
+            # 1) Duplicate / overlapping lane suppression on shared vertical span.
+            ov_lo = max(cand.y_lo, existing.y_lo)
+            ov_hi = min(cand.y_hi, existing.y_hi)
+            if ov_hi > ov_lo:
+                ys = np.linspace(ov_lo, ov_hi, 12, dtype=np.float64)
+                mean_sep = float(
+                    np.mean(np.abs(np.polyval(cand.poly, ys) - np.polyval(existing.poly, ys)))
+                )
+                if mean_sep < dup_px:
+                    conflict = True
+                    break
+
+            # 2) Crossing suppression on both shared band and near-field band
+            # (real lane boundaries do not cross each other).
+            if ov_hi > ov_lo:
+                ys_ov = np.linspace(ov_lo, ov_hi, 12, dtype=np.float64)
+                diffs_ov = np.polyval(cand.poly, ys_ov) - np.polyval(existing.poly, ys_ov)
+                if np.any(diffs_ov < -2.0) and np.any(diffs_ov > 2.0):
+                    conflict = True
+                    break
+            yc = np.linspace(cross_top, cross_bot, 12, dtype=np.float64)
+            diffs = np.polyval(cand.poly, yc) - np.polyval(existing.poly, yc)
+            if np.any(diffs < -2.0) and np.any(diffs > 2.0):
+                conflict = True
+                break
+
+        if not conflict:
+            kept.append(cand)
+
+    kept.sort(key=lambda b: b.x_ref)
+    return kept
 
 
 def _sample_poly_points(
@@ -471,7 +553,7 @@ class LaneStructureEstimator:
             if fb is not None:
                 fitted.append(fb)
 
-        fitted.sort(key=lambda b: b.x_ref)
+        fitted = _suppress_duplicates_and_crossings(fitted, img_height=img_height, cfg=self.cfg)
 
         # Case 1: Enough usable boundaries detected.
         if len(fitted) >= 2:

@@ -93,12 +93,17 @@ Rules:
         top_y_frac: 0.45
         bottom_y_frac: 1.0
         ransac_iters: 40
-        ransac_inlier_px: 12.0
-        ransac_min_inlier_frac: 0.5
+        ransac_inlier_px: 8.0
+        ransac_min_inlier_frac: 0.70
+        max_raw_residual_px: 18.0
+        min_abs_slope: 0.22
+        max_chord_dev_frac: 0.08
+        dup_merge_px: 60.0
+        cross_check_top_frac: 0.55
         ema_alpha: 0.35
         scene_change_px: 120.0
         hold_decay: 0.85
-        min_region_width_px: 16.0
+        min_region_width_px: 60.0
       synthetic:
         top_half_width_frac: 0.08
         bottom_half_width_frac: 0.25
@@ -114,24 +119,35 @@ Rules:
         residual_scale_px: 20.0
         stability_scale_px: 60.0
       classical:
-        clahe_clip_limit: 2.0
-        clahe_tile_grid: 8
-        blur_ksize: 5
-        canny_low: 50
-        canny_high: 150
-        roi_top_y_frac: 0.48
-        roi_bottom_y_frac: 1.0
-        roi_top_half_width_frac: 0.45
+        proc_width: 640
+        ridge_offset_frac_narrow: 0.015
+        ridge_offset_frac_wide: 0.032
+        flank_max_sat: 65.0
+        white_ridge_min: 20.0
+        white_val_min: 140
+        white_sat_max: 45
+        yellow_ridge_min: 14.0
+        yellow_hue_min: 15
+        yellow_hue_max: 38
+        yellow_sat_min: 70
+        yellow_val_min: 110
+        density_window_px: 25
+        density_max_frac: 0.35
+        roi_top_y_frac: 0.42
+        roi_bottom_y_frac: 0.96
+        roi_top_half_width_frac: 0.42
         roi_bottom_half_width_frac: 0.50
         hough_rho: 1.0
         hough_theta_deg: 1.0
-        hough_threshold: 30
-        hough_min_line_length: 30
-        hough_max_line_gap: 25
-        min_abs_slope: 0.30
-        max_abs_slope: 5.0
-        cluster_x_gap_px: 70.0
-        cluster_min_total_length_px: 40.0
+        hough_threshold: 16
+        hough_min_line_length: 12
+        hough_max_line_gap: 55
+        min_abs_slope: 0.25
+        max_abs_slope: 4.0
+        cluster_x_gap_frac: 0.06
+        cluster_slope_ratio_max: 1.6
+        cluster_min_length_frac: 0.14
+        cluster_max_residual_frac: 0.015
         max_conf: 0.65
         sample_points: 16
     m3:
@@ -173,4 +189,4 @@ Rules:
 - 2026-12-20 (Day 4, tag `day04`): No changes to v1 enums, data types, UART protocol, or default config keys. Implemented M1 detection (`src/sova/m1_perception/detector.py`: `VehicleDetector`, `model.names` class resolution, xyxy clipping, optional far-ROI upscale + class-aware NMS merge, `draw_detections` overlay, `m1_demo_command`); CLI `m1-demo` is active; added `tools/benchmark_m1.py` and `tools/export_onnx.py`.
 - 2026-12-20 (Day 5, tag `day05`): No changes to v1 enums, data types, UART protocol, or default config keys. Implemented M1 tracking (`configs/bytetrack.yaml`, `src/sova/m1_perception/tracker.py`: `VehicleTracker` wrapping Ultralytics `BYTETracker`, `src/sova/m1_perception/module.py`: `VehiclePerception.process() -> M1Output`, `draw_tracks`, `m1_run_command`); CLI `m1-run` is active; added `tools/m1_stats.py` and `docs/ARCHITECTURE.md`.
 - 2026-12-21 (Day 6, tag `day06`): No changes to v1 enums, data types, UART protocol, or default config keys. Vendored inference-only UFLD-v2 (`third_party/ufld_v2/`, MIT, commit `c903880678454dfd9b55a63022368db05c00bc6d`); implemented `src/sova/m2_lane/ufld_backend.py` (`UFLDv2Config`, internal `RawLanes`, `to_original_coords`, `to_network_coords`, `pred2coords_raw`, `UFLDv2Backend`, `draw_raw_lanes`, `m2_demo_command`); CLI `m2-demo --backend ufld` is active (classical/auto deferred to Day 7). Added `docs/M2_UFLD_ASSESSMENT.md` and `docs/figures/m2_ufld/`.
-- 2026-12-21 (Day 7, tag `day07`): No changes to v1 enums, data types, or UART protocol. Added `m2.{geometry,synthetic,confidence,classical}` keys to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Finished M2: `classical_backend.py` (`ClassicalLaneBackend`), `geometry.py` (quadratic RANSAC, regions + `traffic_side` roles, synthetic corridor, EMA smoothing, hold-and-decay, monotonic `lane_conf`), `module.py` (`LaneUnderstanding.process() -> M2Output`, `auto` runtime fallback, `run_every_n`, `draw_m2_output`, updated `m2_demo_command`). CLI `m2-demo` now defaults to `--backend auto` and renders lane structure with roles.
+- 2026-12-21 (Day 7, tag `day07`): No changes to v1 enums, data types, or UART protocol. Added `m2.{geometry,synthetic,confidence,classical}` keys to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Finished M2: `classical_backend.py` (`ClassicalLaneBackend`, HSV bilateral pavement-flank ridge + Hough), `geometry.py` (quadratic RANSAC, slope/curvature filtering, duplicate/crossing suppression, regions + `traffic_side` roles, synthetic corridor, EMA smoothing, hold-and-decay, monotonic `lane_conf`), `module.py` (`LaneUnderstanding.process() -> M2Output`, `auto` runtime fallback, `run_every_n`, `draw_m2_output`, updated `m2_demo_command` with 1x wall-clock frame-skipping via `FileSource.skip_to_frame` and `--speed`). CLI `m2-demo` defaults to `--backend auto`.

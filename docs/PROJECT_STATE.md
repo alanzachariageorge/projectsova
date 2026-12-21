@@ -11,7 +11,7 @@ Current day: 7
 | 4 | M1 detection | done | day04 | YOLOv8n `VehicleDetector`, far-ROI NMS, overlay, `m1-demo`, `benchmark_m1.py`, `export_onnx.py`, 81 tests pass |
 | 5 | M1 tracking | done | day05 | `configs/bytetrack.yaml`, `VehicleTracker` (`BYTETracker`), `VehiclePerception`, `m1-run`, `tools/m1_stats.py`, `docs/ARCHITECTURE.md`, 89 tests pass |
 | 6 | M2 UFLD-v2 backend | done | day06 | Vendored UFLD-v2 (`third_party/ufld_v2/`), `models/culane_res18.pth` downloaded, `UFLDv2Backend`, `m2-demo`, `docs/M2_UFLD_ASSESSMENT.md`, 99 tests pass |
-| 7 | M2 lane structure + fallback | done | day07 | `classical_backend.py`, `geometry.py`, `module.py` (`LaneUnderstanding`), `m2-demo --backend auto`, 115 tests pass |
+| 7 | M2 lane structure + fallback | done | day07 | HSV bilateral ridge classical backend, RANSAC/slope/curvature/duplicate/crossing filters, 1x `m2-demo` pacing, 120 tests pass |
 | 8 | Calibration + ground plane | todo | | |
 | 9 | M3 association + fused distance | todo | | |
 | 10 | M3 Kalman, v_rel, TTC, ego speed | todo | | |
@@ -41,6 +41,9 @@ Current day: 7
 - 2026-12-21 - Kept `configs/default.yaml` and `src/sova/types.py` unchanged for Day 6; `RawLanes` is internal to `sova.m2_lane`. Fixed `m2_demo_command` to call `create_source(..., mode=...)` and `src.properties().frame_count` matching `sources.py`.
 - 2026-12-21 - Added `m2.{geometry,synthetic,confidence,classical}` config sub-sections to `configs/default.yaml`, `src/sova/config.py`, and `docs/INTERFACES.md` section 5 so all Day 7 M2 parameters live in config with no magic numbers. Kept `src/sova/types.py` unchanged.
 - 2026-12-21 - Reshaped `cv2.HoughLinesP` output with `np.asarray(lines, dtype=np.float64).reshape(-1, 4)` in `ClassicalLaneBackend` after OpenCV 5.1.0 returned shape `(N, 4)` instead of `(N, 1, 4)`. Routed `m2-demo` CLI to `sova.m2_lane.module.m2_demo_command` (default `--backend auto`), leaving `ufld_backend.py` intact for Day 6 tests.
+- 2026-12-21 - Upgraded `ClassicalLaneBackend` from Canny-on-all-edges to multi-scale HSV bilateral pavement-flank ridge (`proc_width=640`, `density_max_frac=0.35`, slope-consistent clustering, straight-line residual check) because Canny fired on dark helmet/mirror edges and HLS saturation blew up on bright white paint (`S=80` on `L=219` in `video3.mp4 f=8994`).
+- 2026-12-21 - Tightened `geometry.py` (`ransac_inlier_px=8.0`, `ransac_min_inlier_frac=0.70`, `max_raw_residual_px=18.0`, `min_abs_slope=0.22`, `max_chord_dev_frac=0.08`, `dup_merge_px=60.0`, crossing suppression on both shared and near-field bands, `min_region_width_px=60.0`) to suppress duplicate overlapping lanes, near-horizontal grass lines, wild curves, and crossing false positives.
+- 2026-12-21 - Added `FileSource.skip_to_frame()` and manual wall-clock pacing + `--speed` (default `1.0`) in non-deterministic `m2-demo` so 60 FPS clips play at ~1x real-time speed even on CPU (`--deterministic` still processes every frame sequentially).
 
 ## Parameters changed from configs/default.yaml (value - evidence)
 
@@ -51,11 +54,12 @@ Current day: 7
   - `FileSource (synthetic 720p)` 1280x720 (150 frames, container fps=30.00): 422.7 FPS, mean=2.34 ms, p50=2.04 ms, p95=4.03 ms, drops=0.
   - Camera index 0: not detected / failed to open (skipped).
 - Replay CLI smoke check (`video1.mp4`, deterministic, 30 frames): avg FPS=831.8, read mean=1.36 ms, p50=0.94 ms, p95=2.97 ms.
-- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `115 passed in 10.72s` (includes Day 3 fuzz test, Day 4 YOLOv8n test, Day 5 ByteTrack tests, Day 6 UFLD-v2 tests including real-weights smoke test, and Day 7 M2 classical/geometry/module tests).
-- Day 7 `m2-demo` headless checks (`docs/ARCHITECTURE.md`, CPU, `torch 2.16.0+cpu`, OpenCV 5.1.0):
-  - `video5.mp4` (`--backend auto --deterministic --max-frames 10`): `backend=ufld_v2 fallback=False avg_fps=2.54 real_lanes=0.0% mean_conf=0.075`, `m2_total mean=394.34ms p50=391.91ms p95=415.46ms` (fell back to synthetic corridor honestly).
-  - `video5.mp4` (`--backend classical --deterministic --max-frames 30`): `backend=classical fallback=False avg_fps=18.60 real_lanes=100.0% mean_conf=0.761`, `m2_total mean=53.75ms p50=58.75ms p95=70.94ms`.
-  - `video3.mp4` (`--backend classical --deterministic --max-frames 30`): `backend=classical fallback=False avg_fps=19.76 real_lanes=100.0% mean_conf=0.745`, `m2_total mean=50.60ms p50=48.42ms p95=84.77ms`.
+- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `120 passed in 10.81s` (includes Day 3 fuzz test, Day 4 YOLOv8n test, Day 5 ByteTrack tests, Day 6 UFLD-v2 tests including real-weights smoke test, and Day 7 M2 classical/geometry/module tests).
+- Day 7 `m2-demo` headless checks after HSV-ridge + geometry-filter + 1x-pacing fixes (CPU, OpenCV 5.1.0):
+  - `video3.mp4` (`--backend classical --max-frames 40`): `avg_fps=49.90 playback=0.96x real_lanes=75.0% mean_conf=0.419`, `m2_total mean=20.04ms p50=18.70ms p95=27.70ms`.
+  - `video5.mp4` (`--backend auto --max-frames 6`): `backend=ufld_v2 fallback=False avg_fps=1.92 playback=0.84x real_lanes=0.0% mean_conf=0.075`, `m2_total mean=521.28ms p50=408.97ms p95=773.05ms`.
+  - Key-frame check (`classical`, `video5 f=846` after crossing fix): `synth=True bounds=2 regs=1 conf=0.200`.
+  - Key-frame check (`ufld`, `video1 f=1685`): duplicate `L2`/`L3` suppressed into 1 clean `EGO` region (`synth=False bounds=2 conf=0.761`).
 - Day 6 weights: `models/culane_res18.pth` (`825,264,756` bytes, downloaded via `gdown 7.0.0` from official README Google Drive link; gitignored).
 - Day 6 UFLD-v2 reality check (`docs/M2_UFLD_ASSESSMENT.md`, CPU, `torch 2.16.0+cpu`, 15 evenly spaced frames/clip, `14` on `video2.mp4`, `init+warmup=11.99s`):
   - `video1.mp4` (848x478): lanes/f=`1.60`, `>=1=73.3%`, `>=2=60.0%`, mean_conf=`0.790`, total=`505.3ms` (p50 `499.1`, p95 `595.4`), avg_fps=`1.98`
@@ -94,7 +98,8 @@ Current day: 7
 - UFLD-v2 alone runs at `1.35–2.35 FPS` (`426–743 ms/frame`) on this CPU-only laptop, far below the proposed 10 FPS / 300 ms p95 target; night/dusk/rain/glare clips are not present in `data/raw/` (not tested).
 - All current `data/raw/` clips have heavy motorcycle mirror/helmet/arm occlusion, and `video4.mp4` (`720x1280`) is rotated 90° sideways; UFLD-v2 produces overconfident false positives (`~0.80` exist prob) on rider/vehicle edges.
 - `onnxruntime` is not installed in `.venv`, so the optional UFLD-v2 ONNX Runtime path was not runtime-tested.
-- Day 7 `ClassicalLaneBackend` locks onto high-contrast rider helmet/visor and mirror occlusion edges on current `video3.mp4` and `video5.mp4` clips (`mean_conf=0.745–0.761` on false edges); unobstructed clips are needed to evaluate true lane geometry and calibrate `m2.classical.*` and `m2.confidence.*` weights.
+- Day 7 HSV bilateral ridge eliminated dark helmet/foliage/shadow false positives and ~2.5× accelerated classical (`~50 FPS`, `0.96x` real-time on 60 FPS video); however, current `data/raw/video1..5.mp4` clips are single-lane rural roads with heavy motorcycle mirror/helmet/arm occlusion covering 25–45% of the frame, so most frames lack 2 real painted road boundaries (and short mirror reflections can still occasionally trigger a line). Unobstructed windshield/dash clips are needed for real-road lane evaluation.
+- `ufld_v2` CPU inference still takes ~`380–520 ms/frame` (~`2 FPS`); with 1x frame-skipping it stays at real-time playback speed but updates visually ~2 times/sec (use `--backend classical` for smooth ~50 FPS display on this laptop).
 - Day 7 `m2-demo --backend auto --show` interactive OpenCV GUI was not visually verified in this session (ran headless `--deterministic`; checked saved screenshots in `logs/`).
 
 ## BLOCKERS (needs a human)

@@ -74,20 +74,29 @@ and supports `config.m2.backend` values:
   `ClassicalLaneBackend` for the rest of the session, and processes the current
   frame with classical.
 
-`ClassicalLaneBackend` (`src/sova/m2_lane/classical_backend.py`) converts each
-BGR frame via grayscale -> CLAHE -> Gaussian blur -> Canny -> trapezoidal ROI
-mask -> `cv2.HoughLinesP` -> slope filtering -> same-sign `x_ref` clustering ->
-length-weighted linear fit `x = m*y + b`, returning internal `RawLanes` with
-per-lane confidence capped at `config.m2.classical.max_conf`. `lines` is
-reshaped with `np.asarray(lines).reshape(-1, 4)` for OpenCV 4.x/5.x
-compatibility.
+`ClassicalLaneBackend` (`src/sova/m2_lane/classical_backend.py`) resizes
+frames to `config.m2.classical.proc_width` (640 px default), computes a
+multi-scale **HSV bilateral pavement-flank ridge** (`min(V - V_left, V - V_right)`
+only where both flanks have low HSV saturation `<= flank_max_sat`), builds
+white/yellow marking masks, suppresses dense textured clutter
+(`density_max_frac`), masks with a trapezoidal ROI, runs `cv2.HoughLinesP`,
+filters by slope, clusters by same sign + `x_ref` + slope ratio, checks
+straight-line residual, and scales coordinates back to original pixels. This
+eliminates dark step edges (helmets, mirror rims, shadows) and avoids the HLS
+high-lightness saturation blow-up on bright white paint. `lines` is reshaped
+with `np.asarray(lines).reshape(-1, 4)` for OpenCV 4.x/5.x compatibility.
 
 ### Geometry, Regions, Roles, and Fallback (`src/sova/m2_lane/geometry.py`)
 
 - Each raw polyline is filtered (`min_points`, `min_y_span_frac`), fit with a
   normalized quadratic `x = a*y^2 + b*y + c` using deterministic RANSAC
-  (`ransac_iters`, `ransac_inlier_px`, `ransac_min_inlier_frac`), refit on
-  inliers, resampled to `resample_points`, and sorted left-to-right at
+  (`ransac_iters`, `ransac_inlier_px=8.0`, `ransac_min_inlier_frac=0.70`),
+  checked for inlier residual (`max_raw_residual_px`), near-horizontal chord
+  rejection (`min_abs_slope`), and excessive curvature (`max_chord_dev_frac`),
+  refit on inliers, and resampled to `resample_points`.
+- Overlapping duplicate lanes (`mean_sep < dup_merge_px`) and boundaries that
+  cross in `[cross_check_top_frac * (H - 1), H - 1]` are suppressed by quality
+  score (`conf * y_span / (1 + residual_px)`), then sorted left-to-right at
   `ref_row_frac * (H - 1)`.
 - Adjacent boundaries form clipped polygons (`min_region_width_px`). The region
   containing `ego_ref_x_bottom` (camera centre `(W - 1) / 2` until Day 8

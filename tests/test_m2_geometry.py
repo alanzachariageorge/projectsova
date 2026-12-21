@@ -243,3 +243,55 @@ def test_lane_conf_monotonicity() -> None:
         cfg=cfg.m2,
     )
     assert bad < cfg.m2.lane_conf_min
+
+
+def test_geometry_suppresses_duplicate_overlapping_lanes() -> None:
+    cfg = load_config()
+    est = LaneStructureEstimator(cfg.m2, traffic_side="left")
+    left = _line_points(300.0, 520.0)
+    center_hi = _line_points(920.0, 700.0)
+    center_dup = _line_points(938.0, 714.0)  # overlaps center_hi (< dup_merge_px=60)
+    out = est.update(
+        _make_raw([left, center_hi, center_dup], [0.85, 0.90, 0.65]),
+        frame_id=0,
+        t=0.0,
+        img_width=1280,
+        img_height=720,
+    )
+    assert out.synthetic is False
+    assert len(out.boundaries) == 2
+    assert out.boundaries[1].conf == pytest.approx(0.90)
+
+
+def test_geometry_suppresses_crossing_lanes_in_near_field() -> None:
+    cfg = load_config()
+    est = LaneStructureEstimator(cfg.m2, traffic_side="left")
+    strong = _line_points(320.0, 540.0)
+    cross_weak = _line_points(620.0, 340.0)  # crosses strong inside [0.55*H, H]
+    out = est.update(
+        _make_raw([strong, cross_weak], [0.90, 0.60]),
+        frame_id=0,
+        t=0.0,
+        img_width=1280,
+        img_height=720,
+    )
+    # Only 1 non-crossing boundary survives -> synthetic low-confidence corridor.
+    assert out.synthetic is True
+    assert out.lane_conf <= cfg.m2.synthetic.max_conf
+
+
+def test_fit_boundary_rejects_near_horizontal_and_wild_zigzag() -> None:
+    cfg = load_config()
+    # Near-horizontal line (dy=120, dx=800 -> slope=0.15 < min_abs_slope=0.22)
+    horiz = _line_points(1000.0, 200.0, y_top=460.0, y_bot=580.0, n=20)
+    assert fit_boundary_ransac(horiz, img_height=720, img_width=1280, conf=0.85, cfg=cfg.m2) is None
+
+    # Wildly curved U-shape (chord deviation >> max_chord_dev_frac * 1280)
+    wild = _line_points(600.0, 600.0, y_top=360.0, y_bot=710.0, n=24, curve_px=900.0)
+    assert fit_boundary_ransac(wild, img_height=720, img_width=1280, conf=0.85, cfg=cfg.m2) is None
+
+    # Alternating zigzag noise (fails inlier fraction)
+    zigzag = _line_points(500.0, 550.0, y_top=360.0, y_bot=710.0, n=24)
+    zigzag[::2, 0] += 55.0
+    zigzag[1::2, 0] -= 55.0
+    assert fit_boundary_ransac(zigzag, img_height=720, img_width=1280, conf=0.85, cfg=cfg.m2) is None

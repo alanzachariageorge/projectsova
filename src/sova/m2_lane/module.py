@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ import cv2
 import numpy as np
 
 from sova.config import SovaConfig
-from sova.io.sources import create_source
+from sova.io.sources import FileSource, create_source
 from sova.m2_lane.classical_backend import ClassicalLaneBackend
 from sova.m2_lane.geometry import LaneStructureEstimator
 from sova.m2_lane.ufld_backend import RawLanes, UFLDv2Backend
@@ -331,29 +332,44 @@ def m2_demo_command(
     backend: str = "auto",
     show: bool = False,
     deterministic: bool = False,
+    speed: float = 1.0,
     max_frames: int | None = None,
     save_screenshots: str | None = None,
     screenshot_count: int = 3,
 ) -> int:
-    """Run ``python -m sova m2-demo`` rendering lane boundaries, regions, roles, and conf."""
+    """Run ``python -m sova m2-demo`` rendering lane boundaries, regions, roles, and conf.
+
+    When playing a video file with ``deterministic=False``, uses wall-clock
+    frame-skipping via :meth:`FileSource.skip_to_frame` so playback stays at
+    true ``speed`` (default ``1.0x``) even if CPU inference is slower than the
+    clip's native FPS.
+    """
+    if speed <= 0.0:
+        print(f"Invalid --speed {speed}: must be > 0", file=sys.stderr)
+        return 2
+
     m2 = LaneUnderstanding(cfg, backend_override=backend)
     if backend == "ufld" and m2._active_backend is None:
         print(f"M2 UFLD-v2 init failed: {m2._init_error}", file=sys.stderr)
         return 2
 
+    # In non-deterministic file playback we drive 1x pacing manually so we can skip ahead
+    # whenever inference takes longer than 1 / video_fps (e.g. 60 FPS clips on CPU).
     src = create_source(
         source_spec,
         cfg,
-        mode="deterministic" if deterministic else "realtime",
+        mode="deterministic",
     )
     src.open()
+    props = src.properties()
+    use_wall_pacing = (not deterministic) and (not props.is_live) and isinstance(src, FileSource)
 
     out_dir: Path | None = None
     screenshot_targets: set[int] = set()
     if save_screenshots:
         out_dir = Path(save_screenshots)
         out_dir.mkdir(parents=True, exist_ok=True)
-        src_count = src.properties().frame_count or 0
+        src_count = props.frame_count or 0
         total = max_frames if max_frames is not None else int(src_count)
         if total > 0 and screenshot_count > 0:
             idxs = np.linspace(0, max(0, total - 1), screenshot_count, dtype=int)
@@ -369,24 +385,47 @@ def m2_demo_command(
     real_frames = 0
     conf_sum = 0.0
     stem = Path(source_spec).stem if Path(source_spec).exists() else "stream"
+    start_wall: float | None = None
+    pause_started: float | None = None
+    last_video_t: float = 0.0
 
     try:
         while True:
             if max_frames is not None and processed >= max_frames:
                 break
             if not paused:
+                if use_wall_pacing and start_wall is not None and props.fps > 0.0:
+                    elapsed_wall = time.monotonic() - start_wall
+                    target_idx = int(elapsed_wall * float(speed) * props.fps)
+                    if target_idx > src._frame_idx:
+                        src.skip_to_frame(target_idx)
+
                 packet = src.read()
                 if packet is None:
                     break
+                if use_wall_pacing and start_wall is None:
+                    start_wall = time.monotonic() - (packet.t / float(speed))
+                last_video_t = packet.t
+
                 out = m2.process(packet)
                 if not out.synthetic and out.ok:
                     real_frames += 1
                 conf_sum += out.lane_conf
                 fps = fps_meter.tick()
 
+                actual_speed = 0.0
+                if start_wall is not None:
+                    wall_dt = max(1e-6, time.monotonic() - start_wall)
+                    actual_speed = packet.t / wall_dt
+
                 if show or (out_dir is not None and processed in screenshot_targets):
                     vis = packet.image.copy()
                     draw_m2_output(vis, out)
+                    speed_line = (
+                        f"Speed: {actual_speed:.2f}x (target {speed:.2f}x, f={packet.frame_id})"
+                        if use_wall_pacing
+                        else f"Mode: deterministic (f={packet.frame_id})"
+                    )
                     draw_fps_latency(
                         vis,
                         fps,
@@ -396,6 +435,7 @@ def m2_demo_command(
                             f"Backend: {out.backend} (req={backend}, side={cfg.traffic_side})",
                             f"Conf: {out.lane_conf:.2f}  Synth: {out.synthetic}  Age: {out.age_frames}",
                             f"Bounds: {len(out.boundaries)}  Regions: {len(out.regions)}  EGO: {out.ego_region_id}",
+                            speed_line,
                         ],
                     )
                     banner_label = "M2 SYNTHETIC FALLBACK" if out.synthetic else "M2 LANE STRUCTURE"
@@ -412,22 +452,52 @@ def m2_demo_command(
                         cv2.imwrite(str(shot_path), vis)
                 processed += 1
 
-            if show and last_vis is not None:
+                # Sleep remaining budget if processing finished ahead of 1x target time.
+                wait_ms = 1
+                if use_wall_pacing and start_wall is not None and props.fps > 0.0:
+                    next_t = (packet.frame_id + 1) / props.fps
+                    delay_s = (start_wall + next_t / float(speed)) - time.monotonic()
+                    if delay_s > 0.002:
+                        wait_ms = max(1, int(delay_s * 1000.0))
+                if show and last_vis is not None:
+                    cv2.imshow(window_name, last_vis)
+                    action, _ = handle_hud_key(
+                        cv2.waitKey(wait_ms),
+                        frame=last_vis,
+                        prefix="m2_demo",
+                    )
+                    if action == ACTION_QUIT:
+                        break
+                    if action == ACTION_PAUSE:
+                        paused = True
+                        pause_started = time.monotonic()
+                    elif action == ACTION_STEP:
+                        paused = True
+                        pause_started = time.monotonic()
+                elif use_wall_pacing and start_wall is not None and props.fps > 0.0:
+                    next_t = (packet.frame_id + 1) / props.fps
+                    delay_s = (start_wall + next_t / float(speed)) - time.monotonic()
+                    if delay_s > 0.0:
+                        time.sleep(delay_s)
+            elif show and last_vis is not None:
                 cv2.imshow(window_name, last_vis)
                 action, _ = handle_hud_key(
-                    cv2.waitKey(1 if not paused else 30),
+                    cv2.waitKey(30),
                     frame=last_vis,
                     prefix="m2_demo",
                 )
                 if action == ACTION_QUIT:
                     break
                 if action == ACTION_PAUSE:
-                    paused = not paused
+                    paused = False
+                    if start_wall is not None and pause_started is not None:
+                        start_wall += time.monotonic() - pause_started
+                    pause_started = None
                 elif action == ACTION_STEP:
-                    paused = True
                     packet = src.read()
                     if packet is None:
                         break
+                    last_video_t = packet.t
                     out = m2.process(packet)
                     vis = packet.image.copy()
                     draw_m2_output(vis, out)
@@ -459,9 +529,13 @@ def m2_demo_command(
     avg_fps = (1000.0 / total_st.mean_ms) if total_st and total_st.mean_ms > 0 else 0.0
     avg_conf = (conf_sum / processed) if processed else 0.0
     pct_real = (100.0 * real_frames / processed) if processed else 0.0
+    speed_note = ""
+    if use_wall_pacing and start_wall is not None:
+        wall_total = max(1e-6, time.monotonic() - start_wall)
+        speed_note = f" playback={last_video_t / wall_total:.2f}x"
     print(
         f"m2-demo done: frames={processed} backend={m2.active_backend_name} "
-        f"fallback={m2.fell_back_to_classical} avg_fps={avg_fps:.2f} "
+        f"fallback={m2.fell_back_to_classical} avg_fps={avg_fps:.2f}{speed_note} "
         f"real_lanes={pct_real:.1f}% mean_conf={avg_conf:.3f}"
     )
     if total_st:
