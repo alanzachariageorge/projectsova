@@ -28,7 +28,7 @@ import cv2
 import numpy as np
 
 from sova.config import M3Config, SovaConfig
-from sova.io.sources import create_source
+from sova.io.sources import FileSource, create_source
 from sova.m3_spatial.association import LaneAssociator
 from sova.m3_spatial.calibration import CameraModel, try_load_camera_model
 from sova.m3_spatial.direction import DirectionClassifier
@@ -500,12 +500,17 @@ def m3_demo_command(
     ego_speed_kmh: float | None = None,
     show: bool = False,
     deterministic: bool = False,
+    speed: float = 1.0,
     max_frames: int | None = None,
     save_screenshot: str | None = None,
 ) -> int:
     """CLI handler for ``python -m sova m3-demo`` (M1 + M2 + M3, no decision)."""
     from sova.m1_perception.module import VehiclePerception
     from sova.m2_lane.module import LaneUnderstanding, draw_m2_output
+
+    if speed <= 0.0:
+        logger.error("Invalid --speed %s: must be > 0", speed)
+        return 2
 
     resolved_calib = calib_path or cfg.m3.calibration.path
     cam = try_load_camera_model(resolved_calib)
@@ -530,8 +535,9 @@ def m3_demo_command(
     fps_meter = FpsMeter(window_size=60)
     m1 = VehiclePerception(cfg, timers=timers, warmup=True)
     m2 = LaneUnderstanding(cfg, backend_override=backend, ego_ref_provider=ego_ref_provider)
-    if show and not deterministic:
-        m2.enable_async_ufld()
+    async_active = False
+    if not deterministic:
+        async_active = m2.enable_async_ufld()
     m3 = SpatialEstimation(
         cfg,
         camera_model=cam,
@@ -540,8 +546,8 @@ def m3_demo_command(
         manual_kmh_override=ego_speed_kmh,
     )
 
-    mode = "deterministic" if deterministic else "realtime"
-    src = create_source(source_spec, cfg, mode=mode)
+    # Use deterministic reads with manual wall-clock frame skipping for smooth 1x CPU playback.
+    src = create_source(source_spec, cfg, mode="deterministic")
     window_name = "SOVA M3 Demo (Distance, v_rel, TTC)"
     paused = False
     frames = 0
@@ -550,17 +556,87 @@ def m3_demo_command(
     n_oncoming_frames = 0
     n_lost_flag_frames = 0
     last_canvas = None
+    start_wall: float | None = None
+    pause_started: float | None = None
+    last_video_t: float = 0.0
+    use_wall_pacing = False
+
+    def _render_canvas(
+        packet: FramePacket,
+        m1_out: M1Output,
+        m2_out: M2Output,
+        m3_out: M3Output,
+        actual_speed: float,
+    ) -> np.ndarray:
+        canvas = packet.image.copy()
+        h, w = canvas.shape[:2]
+        draw_m2_output(canvas, m2_out)
+        draw_vehicles(canvas, m1_out.tracks, m3_out.vehicles)
+        if cam is not None and m3_out.calib_ok and cam.horizon_y is not None:
+            hy = int(round(cam.horizon_y))
+            if 0 <= hy < h:
+                cv2.line(canvas, (0, hy), (w - 1, hy), (255, 255, 0), 1, cv2.LINE_AA)
+
+        ego_txt = (
+            f"{m3_out.ego_speed.mps * 3.6:.1f}km/h ({m3_out.ego_speed.source})"
+            if m3_out.ego_speed.valid and m3_out.ego_speed.mps is not None
+            else f"INVALID ({m3_out.ego_speed.source})"
+        )
+        mode_tag = "async" if async_active else ("det" if deterministic else "sync")
+        speed_txt = (
+            f"Speed: {actual_speed:.2f}x ({mode_tag}, target {speed:.2f}x, f={packet.frame_id})"
+            if use_wall_pacing
+            else f"Mode: deterministic (f={packet.frame_id})"
+        )
+        draw_fps_latency(
+            canvas,
+            fps_meter.fps,
+            stage_stats=timers.summary(),
+            extra_lines=[
+                f"Veh: {len(m3_out.vehicles)}  Onc: {m3_out.scene.n_oncoming}  LostOnc: {m3_out.scene.recent_oncoming_lost}",
+                f"CalibOK: {m3_out.calib_ok}  Ego: {ego_txt}",
+                f"M2: {m2_out.backend} conf={m2_out.lane_conf:.2f} synth={m2_out.synthetic}",
+                speed_txt,
+                "Keys: q=quit  space=pause  .=step  s=snapshot",
+            ],
+        )
+        draw_state_banner(
+            canvas,
+            label="UNCERTAIN",
+            color=COLOR_WHITE,
+            subtitle="M3 DEMO ONLY - NO OVERTAKING DECISION",
+        )
+        return canvas
 
     try:
         with src:
+            props = src.properties()
+            use_wall_pacing = (
+                (not deterministic) and (not props.is_live) and isinstance(src, FileSource)
+            )
             while True:
+                if max_frames is not None and frames >= max_frames:
+                    break
+
                 if not paused or last_canvas is None:
-                    if max_frames is not None and frames >= max_frames:
-                        break
+                    if (
+                        use_wall_pacing
+                        and not paused
+                        and start_wall is not None
+                        and props.fps > 0.0
+                    ):
+                        elapsed_wall = time.monotonic() - start_wall
+                        target_idx = int(elapsed_wall * float(speed) * props.fps)
+                        if target_idx > src._frame_idx:
+                            src.skip_to_frame(target_idx)
+
                     with timers.time("read"):
                         packet = src.read()
                     if packet is None:
                         break
+                    if use_wall_pacing and start_wall is None:
+                        start_wall = time.monotonic() - (packet.t / float(speed))
+                    last_video_t = packet.t
 
                     m1_out = m1.process(packet)
                     m2_out = m2.process(packet)
@@ -576,45 +652,52 @@ def m3_demo_command(
                         n_lost_flag_frames += 1
                     fps_meter.tick()
 
+                    actual_speed = 0.0
+                    if use_wall_pacing and start_wall is not None:
+                        wall_dt = max(1e-6, time.monotonic() - start_wall)
+                        actual_speed = packet.t / wall_dt
+
                     if show or save_screenshot:
-                        canvas = packet.image.copy()
-                        h, w = canvas.shape[:2]
-                        draw_m2_output(canvas, m2_out)
-                        draw_vehicles(canvas, m1_out.tracks, m3_out.vehicles)
-                        if cam is not None and m3_out.calib_ok and cam.horizon_y is not None:
-                            hy = int(round(cam.horizon_y))
-                            if 0 <= hy < h:
-                                cv2.line(canvas, (0, hy), (w - 1, hy), (255, 255, 0), 1, cv2.LINE_AA)
+                        last_canvas = _render_canvas(packet, m1_out, m2_out, m3_out, actual_speed)
 
-                        ego_txt = (
-                            f"{m3_out.ego_speed.mps * 3.6:.1f}km/h ({m3_out.ego_speed.source})"
-                            if m3_out.ego_speed.valid and m3_out.ego_speed.mps is not None
-                            else f"INVALID ({m3_out.ego_speed.source})"
-                        )
-                        draw_fps_latency(
-                            canvas,
-                            fps_meter.fps,
-                            stage_stats=timers.summary(),
-                            extra_lines=[
-                                f"Frame: {packet.frame_id}  Veh: {len(m3_out.vehicles)}  "
-                                f"Onc: {m3_out.scene.n_oncoming}  LostOnc: {m3_out.scene.recent_oncoming_lost}",
-                                f"CalibOK: {m3_out.calib_ok}  Ego: {ego_txt}",
-                                f"M2: {m2_out.backend} conf={m2_out.lane_conf:.2f} synth={m2_out.synthetic}",
-                                "Keys: q=quit  space=pause  .=step  s=snapshot",
-                            ],
-                        )
-                        draw_state_banner(
-                            canvas,
-                            label="UNCERTAIN",
-                            color=COLOR_WHITE,
-                            subtitle="M3 DEMO ONLY - NO OVERTAKING DECISION",
-                        )
-                        last_canvas = canvas
+                    wait_ms = 1
+                    if (
+                        use_wall_pacing
+                        and not paused
+                        and start_wall is not None
+                        and props.fps > 0.0
+                    ):
+                        next_t = (packet.frame_id + 1) / props.fps
+                        delay_s = (start_wall + next_t / float(speed)) - time.monotonic()
+                        if delay_s > 0.002:
+                            wait_ms = max(1, int(delay_s * 1000.0))
 
-                if show and last_canvas is not None:
+                    if show and last_canvas is not None:
+                        cv2.imshow(window_name, last_canvas)
+                        action, saved = handle_hud_key(
+                            cv2.waitKey(wait_ms),
+                            frame=last_canvas,
+                            prefix="m3_demo",
+                        )
+                        if saved is not None:
+                            logger.info("Saved snapshot: %s", saved)
+                        if action == ACTION_QUIT:
+                            break
+                        if action == ACTION_PAUSE:
+                            paused = True
+                            pause_started = time.monotonic()
+                        elif action == ACTION_STEP:
+                            paused = True
+                            pause_started = time.monotonic()
+                    elif use_wall_pacing and start_wall is not None and props.fps > 0.0:
+                        next_t = (packet.frame_id + 1) / props.fps
+                        delay_s = (start_wall + next_t / float(speed)) - time.monotonic()
+                        if delay_s > 0.0:
+                            time.sleep(delay_s)
+                elif show and last_canvas is not None:
                     cv2.imshow(window_name, last_canvas)
                     action, saved = handle_hud_key(
-                        cv2.waitKey(30 if paused else 1),
+                        cv2.waitKey(30),
                         frame=last_canvas,
                         prefix="m3_demo",
                     )
@@ -623,9 +706,11 @@ def m3_demo_command(
                     if action == ACTION_QUIT:
                         break
                     if action == ACTION_PAUSE:
-                        paused = not paused
+                        paused = False
+                        if start_wall is not None and pause_started is not None:
+                            start_wall += time.monotonic() - pause_started
+                        pause_started = None
                     elif action == ACTION_STEP:
-                        paused = True
                         last_canvas = None
     except KeyboardInterrupt:
         logger.info("m3-demo interrupted by user.")
@@ -651,10 +736,15 @@ def m3_demo_command(
         if m3_st and m3_st.count > 0
         else "n/a"
     )
+    playback_note = ""
+    if use_wall_pacing and start_wall is not None:
+        wall_total = max(1e-6, time.monotonic() - start_wall)
+        playback_note = f", playback={last_video_t / wall_total:.2f}x"
     print(
         f"M3 demo complete: frames={frames}, vehicle_obs={total_obs}, "
         f"with_ttc={with_ttc}, oncoming_frames={n_oncoming_frames}, "
         f"recent_lost_frames={n_lost_flag_frames}, avg_fps={fps_meter.fps:.2f}"
+        f"{playback_note}"
     )
     print(f"  m3: {m3_str}")
     return 0

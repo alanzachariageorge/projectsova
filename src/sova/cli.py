@@ -249,6 +249,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Process every frame sequentially without skipping or async UFLD",
     )
+    m3d.add_argument(
+        "--speed",
+        type=float,
+        default=1.0,
+        help="Playback speed multiplier for non-deterministic file playback (default: 1.0)",
+    )
     m3d.add_argument("--max-frames", type=int, default=None, help="Stop after N frames")
     m3d.add_argument(
         "--save-screenshot",
@@ -448,6 +454,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ego_speed_kmh=args.ego_speed_kmh,
             show=args.show,
             deterministic=args.deterministic,
+            speed=args.speed,
             max_frames=args.max_frames,
             save_screenshot=args.save_screenshot,
         )
