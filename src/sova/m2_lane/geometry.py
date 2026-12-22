@@ -313,19 +313,14 @@ def _suppress_duplicates_and_crossings(
                     conflict = True
                     break
 
-            # 2) Crossing suppression on both shared band and near-field band
-            # (real lane boundaries do not cross each other).
+            # 2) Crossing suppression inside the OBSERVED overlapping band only
+            # (never extrapolate above the vanishing point where converging lanes cross).
             if ov_hi > ov_lo:
                 ys_ov = np.linspace(ov_lo, ov_hi, 12, dtype=np.float64)
                 diffs_ov = np.polyval(cand.poly, ys_ov) - np.polyval(existing.poly, ys_ov)
                 if np.any(diffs_ov < -2.0) and np.any(diffs_ov > 2.0):
                     conflict = True
                     break
-            yc = np.linspace(cross_top, cross_bot, 12, dtype=np.float64)
-            diffs = np.polyval(cand.poly, yc) - np.polyval(existing.poly, yc)
-            if np.any(diffs < -2.0) and np.any(diffs > 2.0):
-                conflict = True
-                break
 
         if not conflict:
             kept.append(cand)

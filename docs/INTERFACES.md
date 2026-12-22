@@ -125,7 +125,7 @@ Rules:
         max_zigzag_flips: 2
         dup_merge_px: 60.0
         cross_check_top_frac: 0.50
-        ego_max_mean_sat: 85.0
+        ego_max_mean_sat: 115.0
         ego_max_dark_frac: 0.45
         ema_alpha: 0.35
         scene_change_px: 120.0
