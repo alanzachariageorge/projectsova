@@ -180,6 +180,13 @@ Rules:
     m3:
       lane_width_m: 3.0
       class_width_m: {car: 1.8, motorcycle: 0.8, bus: 2.5, truck: 2.5}
+      pixel_sigma_px: 3.0
+      calibration:
+        path: configs/calibration.yaml
+        nominal_hfov_deg: 65.0
+        default_camera_height_m: 1.5
+        default_lateral_offset_m: 0.0
+        overlay_distances_m: [10, 20, 30, 50, 80, 100]
       kf: {q_acc: 2.0, r_scale: 1.0, gate_chi2: 9.0}
       eps_v_closing_mps: 0.5
       min_track_hits: 5
@@ -217,3 +224,4 @@ Rules:
 - 2026-12-20 (Day 5, tag `day05`): No changes to v1 enums, data types, UART protocol, or default config keys. Implemented M1 tracking (`configs/bytetrack.yaml`, `src/sova/m1_perception/tracker.py`: `VehicleTracker` wrapping Ultralytics `BYTETracker`, `src/sova/m1_perception/module.py`: `VehiclePerception.process() -> M1Output`, `draw_tracks`, `m1_run_command`); CLI `m1-run` is active; added `tools/m1_stats.py` and `docs/ARCHITECTURE.md`.
 - 2026-12-21 (Day 6, tag `day06`): No changes to v1 enums, data types, UART protocol, or default config keys. Vendored inference-only UFLD-v2 (`third_party/ufld_v2/`, MIT, commit `c903880678454dfd9b55a63022368db05c00bc6d`); implemented `src/sova/m2_lane/ufld_backend.py` (`UFLDv2Config`, internal `RawLanes`, `to_original_coords`, `to_network_coords`, `pred2coords_raw`, `UFLDv2Backend`, `draw_raw_lanes`, `m2_demo_command`); CLI `m2-demo --backend ufld` is active (classical/auto deferred to Day 7). Added `docs/M2_UFLD_ASSESSMENT.md` and `docs/figures/m2_ufld/`.
 - 2026-12-21 (Day 7, tag `day07`): No changes to v1 enums, data types, or UART protocol. Added `m2.{ufld_roi,road_edge,hybrid,geometry,synthetic,confidence,classical}` keys (incl. `async_max_age_s`, `ego_max_mean_sat`, `ego_max_dark_frac`) to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Finished M2 with non-blocking `AsyncUFLDWorker` in interactive `m2-demo`, anti-flicker hybrid holding, and HSV road-surface validation rejecting coloured/dark occlusions.
+- 2026-12-22 (Day 8, tag `day08`): No changes to v1 enums, data types, or UART protocol. Added `m3.pixel_sigma_px` (`3.0`) and `m3.calibration.{path,nominal_hfov_deg,default_camera_height_m,default_lateral_offset_m,overlay_distances_m}` to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Implemented `CameraModel` + YAML persistence (`src/sova/m3_spatial/calibration.py`), `pixel_to_ground`/`ground_to_pixel`/`distance_uncertainty`/`calibrated_ego_ref_x_bottom` (`src/sova/m3_spatial/ground_plane.py`), `calibrate {intrinsics,extrinsics,validate,overlay}` CLI (`src/sova/m3_spatial/calib_cli.py`), and `ego_ref_provider` wiring from `cli.py` into `LaneUnderstanding` (camera-centre fallback when uncalibrated). Added `docs/CALIBRATION.md`.

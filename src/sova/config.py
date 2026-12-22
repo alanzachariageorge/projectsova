@@ -202,9 +202,20 @@ class EgoSpeedConfig:
 
 
 @dataclass(frozen=True)
+class M3CalibrationConfig:
+    path: str
+    nominal_hfov_deg: float
+    default_camera_height_m: float
+    default_lateral_offset_m: float
+    overlay_distances_m: tuple[float, ...]
+
+
+@dataclass(frozen=True)
 class M3Config:
     lane_width_m: float
     class_width_m: dict[str, float]
+    pixel_sigma_px: float
+    calibration: M3CalibrationConfig
     kf: KalmanConfig
     eps_v_closing_mps: float
     min_track_hits: int
@@ -843,6 +854,8 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
         {
             "lane_width_m",
             "class_width_m",
+            "pixel_sigma_px",
+            "calibration",
             "kf",
             "eps_v_closing_mps",
             "min_track_hits",
@@ -851,6 +864,44 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
             "ego_speed",
         },
         "m3",
+    )
+    cal_d = _require_mapping(m3_d["calibration"], "m3.calibration")
+    _check_keys(
+        cal_d,
+        {
+            "path",
+            "nominal_hfov_deg",
+            "default_camera_height_m",
+            "default_lateral_offset_m",
+            "overlay_distances_m",
+        },
+        "m3.calibration",
+    )
+    ov_raw = cal_d["overlay_distances_m"]
+    if not isinstance(ov_raw, list) or not ov_raw:
+        raise ConfigError("m3.calibration.overlay_distances_m: expected non-empty list of numbers")
+    overlay_distances_m = tuple(
+        _as_float(v, f"m3.calibration.overlay_distances_m[{i}]", gt_zero=True)
+        for i, v in enumerate(ov_raw)
+    )
+    calibration = M3CalibrationConfig(
+        path=_as_str(cal_d["path"], "m3.calibration.path"),
+        nominal_hfov_deg=_as_float(
+            cal_d["nominal_hfov_deg"],
+            "m3.calibration.nominal_hfov_deg",
+            min_value=10.0,
+            max_value=170.0,
+        ),
+        default_camera_height_m=_as_float(
+            cal_d["default_camera_height_m"],
+            "m3.calibration.default_camera_height_m",
+            gt_zero=True,
+        ),
+        default_lateral_offset_m=_as_float(
+            cal_d["default_lateral_offset_m"],
+            "m3.calibration.default_lateral_offset_m",
+        ),
+        overlay_distances_m=overlay_distances_m,
     )
     cw_d = _require_mapping(m3_d["class_width_m"], "m3.class_width_m")
     if not cw_d:
@@ -881,6 +932,8 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
     m3 = M3Config(
         lane_width_m=_as_float(m3_d["lane_width_m"], "m3.lane_width_m", gt_zero=True),
         class_width_m=class_width_m,
+        pixel_sigma_px=_as_float(m3_d["pixel_sigma_px"], "m3.pixel_sigma_px", gt_zero=True),
+        calibration=calibration,
         kf=kf,
         eps_v_closing_mps=_as_float(m3_d["eps_v_closing_mps"], "m3.eps_v_closing_mps", min_value=0.0),
         min_track_hits=_as_int(m3_d["min_track_hits"], "m3.min_track_hits", min_value=1),

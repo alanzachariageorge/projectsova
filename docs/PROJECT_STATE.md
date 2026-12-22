@@ -1,6 +1,6 @@
 # SOVA project state
-Last updated: 2026-12-21
-Current day: 7
+Last updated: 2026-12-22
+Current day: 8
 
 ## Day log
 | Day | Scope | Status | Tag | Notes |
@@ -12,7 +12,7 @@ Current day: 7
 | 5 | M1 tracking | done | day05 | `configs/bytetrack.yaml`, `VehicleTracker` (`BYTETracker`), `VehiclePerception`, `m1-run`, `tools/m1_stats.py`, `docs/ARCHITECTURE.md`, 89 tests pass |
 | 6 | M2 UFLD-v2 backend | done | day06 | Vendored UFLD-v2 (`third_party/ufld_v2/`), `models/culane_res18.pth` downloaded, `UFLDv2Backend`, `m2-demo`, `docs/M2_UFLD_ASSESSMENT.md`, 99 tests pass |
 | 7 | M2 lane structure + fallback | done | day07 | Async `hybrid` (Direct-ROI UFLD + HSV ridge + Lab road-edge), road-surface occlusion check, anti-flicker hold, 1x `m2-demo` (`34 FPS, p95=42ms`), 128 tests pass |
-| 8 | Calibration + ground plane | todo | | |
+| 8 | Calibration + ground plane | done (pending real data) | day08 | `calibration.py`, `ground_plane.py`, `calib_cli.py`, M2 `ego_ref_provider` wiring, `docs/CALIBRATION.md`, nominal overlay check; 146 tests pass |
 | 9 | M3 association + fused distance | todo | | |
 | 10 | M3 Kalman, v_rel, TTC, ego speed | todo | | |
 | 11 | M4 rule engine | todo | | |
@@ -47,6 +47,7 @@ Current day: 7
 - 2026-12-21 - Benchmarked all 5 M2 methods from `amalh918/SOVA.git` (`docs/M2_REF_BENCHMARK.md`): integrated `DirectROITransform` (`m2.ufld_roi`, default `[0.0..1.0, 0.35..0.71]`), CIE-Lab drivable road-edge fallback (`src/sova/m2_lane/road_edge.py`) with HSV saturation seed guard (`seed_max_mean_sat=55.0`, capped at `max_conf=0.45`), `min_ufld_loc_prob` + sustained-zigzag filtering (`geometry.py`), and `hybrid` strided mode (`m2.hybrid.ufld_stride=3`, `auto` -> `hybrid`, permanent fallback to `classical` on failure). Updated `ref_row_frac` to `0.70` to match the Direct-ROI road band.
 - 2026-12-21 - Added `AsyncUFLDWorker` (single-slot daemon thread) in non-deterministic `m2-demo`, anti-flicker UFLD hold on intermediate stride frames, `cap.grab()` skip threshold raised to `60` frames, and HSV road-surface validation (`is_ego_region_road_like`, `ego_max_mean_sat=65.0`, `ego_max_dark_frac=0.45`) after measuring asphalt `S=39.9–42.4` vs blue-shirt occlusion `S=132.0` (`video2 f=3572`).
 - 2026-12-22 - Side-by-side diff vs `amalh918/SOVA` `m2_lane/processor.py` on `road1.mp4` (`1920x1080`) proved raw UFLD tensors matched (`±0.01`) but our hardcoded `ransac_inlier_px=8.0` and random 3-pt RANSAC dropped clean 1080p lanes (`road1 f=528` `slot 1 res=8.2 px`, `slot 3 res=7.2 px`), and `ego_max_mean_sat=65.0` dropped `f=528` (`S=66.6`). Fixed by scaling pixel tolerances with `img_width / 1280.0`, adding a direct quadratic fit fast-path before RANSAC, setting `ufld_roi` to `0.32..0.68` (matching `ref_sova` above the hood) and `ref_row_frac=0.67`, and raising `ego_max_mean_sat` to `115.0` (passes wet sky-tinted asphalt `S=100.7` in `road2.mp4`, still rejects `video2 f=3572` blue shirt `S=132.0`). Also restricted crossing suppression in `geometry.py` to the observed overlapping vertical band `[ov_lo, ov_hi]` so converging lanes are never falsely rejected above the vanishing point.
+- 2026-12-22 - Added `m3.pixel_sigma_px` (`3.0`) and `m3.calibration.*` config keys to `configs/default.yaml`, `src/sova/config.py`, and `docs/INTERFACES.md` section 5 for Day 8; kept `src/sova/types.py` unchanged. Used pitch > 0 = tilted downward (`horizon_y = cy - fy * tan(pitch_rad)`), roll assumed 0, point-wise `cv2.undistortPoints` / `cv2.projectPoints`, and NumPy per-image RMS error after OpenCV `5.1.0` rejected `cv2.norm(CV_32FC1, CV_32FC2)`. Wired calibrated `ego_ref_x_bottom` into M2 via `ego_ref_provider` from `cli.py` so M2 does not import M3 directly. Did NOT create a fake `configs/calibration.yaml`.
 
 ## Parameters changed from configs/default.yaml (value - evidence)
 
@@ -57,7 +58,10 @@ Current day: 7
   - `FileSource (synthetic 720p)` 1280x720 (150 frames, container fps=30.00): 422.7 FPS, mean=2.34 ms, p50=2.04 ms, p95=4.03 ms, drops=0.
   - Camera index 0: not detected / failed to open (skipped).
 - Replay CLI smoke check (`video1.mp4`, deterministic, 30 frames): avg FPS=831.8, read mean=1.36 ms, p50=0.94 ms, p95=2.97 ms.
-- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `128 passed in 10.99s`.
+- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `146 passed in 10.18s`.
+- Day 8 calibration CLI checks:
+  - `calibrate intrinsics --images "data/calib/chessboard/*.jpg" --board 9x6 --square-mm 25` -> exited `2` cleanly with instructions (no chessboard images present).
+  - `calibrate overlay --source data/raw/road1.mp4 --allow-nominal --frame-index 300 --out docs/figures/calib` -> saved `docs/figures/calib/road1_calib_overlay.png` (explicitly labelled `LOWER-ACCURACY nominal-HFOV fallback`; visually confirms `pitch=0` places the horizon below the true vanishing point on `road1.mp4`).
 - Day 7 `road1.mp4` (`1920x1080`) verification after resolution-scaling + direct-quad-fit + ROI `0.32..0.68` + `ego_max_mean_sat=85.0` (`logs/road1_final_check/`):
   - `f=300`: `synth=False b=2 regs=1 ego=0 conf=0.811`
   - `f=528`: `synth=False b=3 regs=2 ego=0 conf=0.856` (`EGO` green + `OPPOSITE` red)
@@ -114,12 +118,14 @@ Current day: 7
 - Day 7 HSV bilateral ridge eliminated dark helmet/foliage/shadow false positives and ~2.5× accelerated classical (`~50 FPS`, `0.96x` real-time on 60 FPS video); however, current `data/raw/video1..5.mp4` clips are single-lane rural roads with heavy motorcycle mirror/helmet/arm occlusion covering 25–45% of the frame, so most frames lack 2 real painted road boundaries (and short mirror reflections can still occasionally trigger a line). Unobstructed windshield/dash clips are needed for real-road lane evaluation.
 - `ufld_v2` CPU inference still takes ~`380–520 ms/frame` (~`2 FPS`); with 1x frame-skipping it stays at real-time playback speed but updates visually ~2 times/sec (use `--backend classical` for smooth ~50 FPS display on this laptop).
 - Day 7 `m2-demo --backend auto --show` interactive OpenCV GUI was not visually verified in this session (ran headless `--deterministic`; checked saved screenshots in `logs/`).
+- Day 8 interactive GUI windows (`calibrate extrinsics`, `calibrate validate`) were not visually verified because no chessboard photos or marker clips exist yet; non-interactive/synthetic unit tests passed.
 
 ## BLOCKERS (needs a human)
+- Day 8 real calibration data missing: `data/calib/` contains no 9×6 chessboard photos, camera height/lateral offset measurements, or 10–50 m ground-marker video clip. Real RMS reprojection error and real marker validation errors are **not measured yet** (`configs/calibration.yaml` intentionally not fabricated).
 
 ## Next-day first steps
-- Day 8: Camera calibration and ground-plane geometry (`src/sova/m3_spatial/calibration.py`, `ground_plane.py`, `calibrate` CLI, `docs/CALIBRATION.md`), and wire calibrated `ego_ref_x_bottom` into `LaneUnderstanding.process()` (keeping camera centre as fallback).
-- Human prep before Day 8: capture 20+ chessboard photos (9x6 inner corners), measure camera height/lateral offset, and record a straight flat road clip with markers at 10–50 m; also re-record unobstructed clips for honest M2 validation.
+- Day 8 (human): capture 20+ chessboard photos (9×6 inner corners) into `data/calib/chessboard/`, measure `h_cam_m` and `lateral_offset_m`, record a flat straight road clip with markers at 10–50 m, then run `calibrate intrinsics`, `calibrate extrinsics`, `calibrate validate`, and `calibrate overlay` to produce real `configs/calibration.yaml` and update `docs/CALIBRATION.md`.
+- Day 9: M3 association, fused distance (ground-plane + size-prior), and direction classification (`src/sova/m3_spatial/association.py`, `distance.py`, `tools/m3_preview.py`).
 
 ## Command cheat sheet
 python -m sova doctor
@@ -130,6 +136,10 @@ python -m sova m1-demo --source data/raw/video3.mp4 --show
 python -m sova m1-run data/raw/video3.mp4 --out logs/m1_video3.jsonl --show
 python -m sova m2-demo --source data/raw/video5.mp4 --backend auto --show
 python -m sova m2-demo --source data/raw/video5.mp4 --backend classical --show
+python -m sova calibrate intrinsics --images "data/calib/chessboard/*.jpg" --board 9x6 --square-mm 25
+python -m sova calibrate extrinsics --video data/raw/road1.mp4 --mode horizon
+python -m sova calibrate validate --video data/raw/<markers>.mp4 --markers 10,20,30,40,50
+python -m sova calibrate overlay --source data/raw/road1.mp4 --allow-nominal --out docs/figures/calib
 python tools/m1_stats.py logs/m1_video3.jsonl
 python tools/benchmark_io.py
 python tools/benchmark_m1.py --video data/raw/video3.mp4 --max-frames 30

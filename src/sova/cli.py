@@ -7,7 +7,6 @@ import sys
 from typing import Sequence
 
 STUB_COMMANDS: dict[str, int] = {
-    "calibrate": 8,
     "m3-demo": 10,
     "sim-run": 12,
     "run": 13,
@@ -142,6 +141,95 @@ def build_parser() -> argparse.ArgumentParser:
         help="Number of evenly spaced screenshots to save (default: 3)",
     )
 
+    cal = subparsers.add_parser(
+        "calibrate", help="Camera calibration, validation, and ground-plane overlay"
+    )
+    cal_sub = cal.add_subparsers(dest="calib_command", required=True)
+
+    cal_int = cal_sub.add_parser("intrinsics", help="Calibrate intrinsics from chessboard images")
+    cal_int.add_argument("--images", default=None, help="Glob for chessboard images")
+    cal_int.add_argument("--board", default="9x6", help="Inner corners COLSxROWS (default: 9x6)")
+    cal_int.add_argument("--square-mm", type=float, default=25.0, help="Square size in mm")
+    cal_int.add_argument("--out", default=None, help="Output calibration YAML path")
+    cal_int.add_argument(
+        "--nominal-hfov",
+        type=float,
+        default=None,
+        help="Use lower-accuracy nominal horizontal FOV (deg) fallback instead of chessboard",
+    )
+    cal_int.add_argument(
+        "--size",
+        default=None,
+        help="Image size WxH for --nominal-hfov (default: config source.width x source.height)",
+    )
+    cal_int.add_argument("--height-m", type=float, default=None, help="Camera height in metres")
+    cal_int.add_argument(
+        "--lateral-offset-m",
+        type=float,
+        default=None,
+        help="Camera lateral offset (+right of vehicle centre) in metres",
+    )
+
+    cal_ext = cal_sub.add_parser("extrinsics", help="Estimate pitch/horizon from road video")
+    cal_ext.add_argument("--video", required=True, help="Video clip or image path")
+    cal_ext.add_argument("--calib", default=None, help="Calibration YAML path")
+    cal_ext.add_argument(
+        "--mode",
+        choices=("horizon", "lines"),
+        default="horizon",
+        help="Click 2 horizon points or 4 points (2 lane lines) (default: horizon)",
+    )
+    cal_ext.add_argument("--height-m", type=float, default=None, help="Camera height in metres")
+    cal_ext.add_argument(
+        "--lateral-offset-m",
+        type=float,
+        default=None,
+        help="Camera lateral offset (+right of vehicle centre) in metres",
+    )
+    cal_ext.add_argument("--horizon-y", type=float, default=None, help="Non-interactive horizon row")
+    cal_ext.add_argument(
+        "--points",
+        default=None,
+        help="Non-interactive pixel points 'u1,v1;u2,v2;...'",
+    )
+    cal_ext.add_argument("--frame-index", type=int, default=0, help="Frame index to inspect")
+
+    cal_val = cal_sub.add_parser("validate", help="Validate distance error on ground markers")
+    cal_val.add_argument("--video", required=True, help="Marker clip or image path")
+    cal_val.add_argument(
+        "--markers",
+        default="10,20,30,40,50",
+        help="Comma-separated true marker distances in metres (default: 10,20,30,40,50)",
+    )
+    cal_val.add_argument("--calib", default=None, help="Calibration YAML path")
+    cal_val.add_argument(
+        "--points",
+        default=None,
+        help="Non-interactive pixel points 'u1,v1;u2,v2;...'",
+    )
+    cal_val.add_argument("--frame-index", type=int, default=0, help="Frame index to inspect")
+    cal_val.add_argument("--out-csv", default=None, help="Optional CSV output path")
+    cal_val.add_argument(
+        "--no-write-doc",
+        action="store_true",
+        help="Do not update docs/CALIBRATION.md",
+    )
+
+    cal_ov = cal_sub.add_parser("overlay", help="Render ground-plane distance lines onto a frame")
+    cal_ov.add_argument("--source", required=True, help="Video clip or image path")
+    cal_ov.add_argument("--calib", default=None, help="Calibration YAML path")
+    cal_ov.add_argument(
+        "--out",
+        default="docs/figures/calib",
+        help="Output directory (default: docs/figures/calib)",
+    )
+    cal_ov.add_argument("--frame-index", type=int, default=0, help="Frame index to inspect")
+    cal_ov.add_argument(
+        "--allow-nominal",
+        action="store_true",
+        help="Allow lower-accuracy nominal-HFOV model when calibration YAML is absent",
+    )
+
     for cmd, day in STUB_COMMANDS.items():
         subparsers.add_parser(cmd, help=f"Not implemented yet (Day {day})")
 
@@ -246,7 +334,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "m2-demo":
         from sova.m2_lane.module import m2_demo_command
+        from sova.m3_spatial.ground_plane import make_ego_ref_provider
 
+        ego_provider = make_ego_ref_provider(cfg.m3.calibration.path)
         return m2_demo_command(
             source_spec=args.source,
             cfg=cfg,
@@ -257,7 +347,67 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_frames=args.max_frames,
             save_screenshots=args.save_screenshots,
             screenshot_count=args.screenshot_count,
+            ego_ref_provider=ego_provider,
         )
+
+    if args.command == "calibrate":
+        from sova.m3_spatial.calib_cli import (
+            calibrate_extrinsics_command,
+            calibrate_intrinsics_command,
+            calibrate_overlay_command,
+            calibrate_validate_command,
+        )
+
+        if args.calib_command == "intrinsics":
+            img_sz = None
+            if args.size:
+                parts = args.size.lower().split("x")
+                if len(parts) != 2:
+                    parser.error(f"Invalid --size {args.size!r}; expected WxH")
+                img_sz = (int(parts[0]), int(parts[1]))
+            return calibrate_intrinsics_command(
+                cfg,
+                images_glob=args.images,
+                board=args.board,
+                square_mm=args.square_mm,
+                out_path=args.out,
+                nominal_hfov=args.nominal_hfov,
+                image_size=img_sz,
+                height_m=args.height_m,
+                lateral_offset_m=args.lateral_offset_m,
+            )
+        if args.calib_command == "extrinsics":
+            return calibrate_extrinsics_command(
+                cfg,
+                video_path=args.video,
+                calib_path=args.calib,
+                mode=args.mode,
+                height_m=args.height_m,
+                lateral_offset_m=args.lateral_offset_m,
+                horizon_y=args.horizon_y,
+                points_spec=args.points,
+                frame_index=args.frame_index,
+            )
+        if args.calib_command == "validate":
+            return calibrate_validate_command(
+                cfg,
+                video_path=args.video,
+                markers_spec=args.markers,
+                calib_path=args.calib,
+                points_spec=args.points,
+                frame_index=args.frame_index,
+                out_csv=args.out_csv,
+                write_doc=not args.no_write_doc,
+            )
+        if args.calib_command == "overlay":
+            return calibrate_overlay_command(
+                cfg,
+                source_path=args.source,
+                calib_path=args.calib,
+                out_dir=args.out,
+                frame_index=args.frame_index,
+                allow_nominal=args.allow_nominal,
+            )
 
     parser.print_help()
     return 2

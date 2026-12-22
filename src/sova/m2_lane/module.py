@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -216,6 +216,7 @@ class LaneUnderstanding:
         backend_override: str | None = None,
         ufld_backend: Any | None = None,
         classical_backend: Any | None = None,
+        ego_ref_provider: Callable[[int, int], float | None] | None = None,
     ) -> None:
         self.cfg = cfg
         self.requested_backend = (backend_override or cfg.m2.backend).strip().lower()
@@ -224,6 +225,7 @@ class LaneUnderstanding:
 
         self.timers = StageTimers()
         self.estimator = LaneStructureEstimator(cfg.m2, traffic_side=cfg.traffic_side)
+        self._ego_ref_provider = ego_ref_provider
 
         self._ufld_backend: Any | None = ufld_backend
         self._classical_backend: Any | None = classical_backend
@@ -551,6 +553,23 @@ class LaneUnderstanding:
             sources=raw_cls.sources,
         )
 
+    def _resolve_ego_ref_x(
+        self,
+        width: int,
+        height: int,
+        explicit_ego_x: float | None,
+    ) -> float:
+        if explicit_ego_x is not None:
+            return float(explicit_ego_x)
+        if self._ego_ref_provider is not None:
+            try:
+                val = self._ego_ref_provider(int(width), int(height))
+                if val is not None and np.isfinite(val) and 0.0 <= float(val) <= float(width - 1):
+                    return float(val)
+            except Exception as exc:
+                logger.warning("M2 ego_ref_provider failed (%s); falling back to camera centre.", exc)
+        return float((width - 1) / 2.0)
+
     def process(
         self,
         packet: FramePacket,
@@ -559,7 +578,7 @@ class LaneUnderstanding:
     ) -> M2Output:
         """Process one frame packet and return :class:`M2Output` (never raises)."""
         h, w = packet.image.shape[:2]
-        ego_x = float((w - 1) / 2.0) if ego_ref_x_bottom is None else float(ego_ref_x_bottom)
+        ego_x = self._resolve_ego_ref_x(w, h, ego_ref_x_bottom)
 
         try:
             if self._async_worker is not None:
@@ -739,13 +758,14 @@ def m2_demo_command(
     max_frames: int | None = None,
     save_screenshots: str | None = None,
     screenshot_count: int = 3,
+    ego_ref_provider: Callable[[int, int], float | None] | None = None,
 ) -> int:
     """Run ``python -m sova m2-demo`` with smooth async UFLD and 1x wall-clock pacing."""
     if speed <= 0.0:
         print(f"Invalid --speed {speed}: must be > 0", file=sys.stderr)
         return 2
 
-    m2 = LaneUnderstanding(cfg, backend_override=backend)
+    m2 = LaneUnderstanding(cfg, backend_override=backend, ego_ref_provider=ego_ref_provider)
     if backend == "ufld" and m2._active_backend is None:
         print(f"M2 UFLD-v2 init failed: {m2._init_error}", file=sys.stderr)
         return 2
