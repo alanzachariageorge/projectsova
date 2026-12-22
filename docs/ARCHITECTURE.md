@@ -235,7 +235,76 @@ roads.
   `ONCOMING`. Only a closing, non-shrinking vehicle in `OPPOSITE` is classified
   as `ONCOMING`. Strongly contradictory distance vs bbox-size trends return
   `UNKNOWN` (`'dir_cue_conflict'`).
-- **Day 9 boundary**: `dist_filtered_m`, `v_rel_mps`, and `ttc_s` are left
-  `None` (`ttc_valid=False`) until Day 10 adds Kalman filtering and TTC.
-  Preliminary `est_conf` scales `track.conf` by `dist_est.conf_scale` and
-  `m3.lane_fallback_conf_scale` (and is `0.0` when `dist_m is None`).
+- **Day 9 boundary**: `dist_filtered_m`, `v_rel_mps`, and `ttc_s` were left
+  `None` (`ttc_valid=False`) until Day 10 added Kalman filtering and TTC.
+
+### Temporal Filtering, Relative Speed, TTC, `est_conf`, Scene Summary, and Ego Speed (Day 10)
+
+- **Kalman filter (`src/sova/m3_spatial/kalman.py`)**: NumPy-only 2-state
+  constant-velocity filter per `track_id`, `x = [d, v]^T` (`d` in m, `v` in
+  m/s, negative = closing), with variable `dt` from monotonic timestamps.
+  Process noise uses acceleration std dev `m3.kf.q_acc`; measurement noise
+  uses `(sigma_m * m3.kf.r_scale)^2`. Innovation gating compares NIS
+  `y^2 / S` against `m3.kf.gate_chi2` and counts rejections. Updates use the
+  Joseph covariance form. A filter resets when lost longer than
+  `m3.kf.reset_lost_frames` frames, or after `m3.kf.reset_max_rejects`
+  consecutive rejections (or 2 consecutive rejections with
+  `|y| >= m3.kf.reset_jump_m`). Lost tracks coast via `predict()` without
+  assimilating stale boxes.
+- **Motion and TTC (`src/sova/m3_spatial/motion.py`)**: `v_rel_mps` comes from
+  the Kalman filter state (once at least 2 updates exist), cross-checked with
+  a rolling finite-difference estimate `(d_t - d_{t-dt}) / dt` over
+  `m3.motion_fd_window_s`. Following the project sign convention,
+  `TTC = -d / v_rel` is computed **only** when `d > 0`, `v_rel` is finite, and
+  `v_rel < -m3.eps_v_closing_mps`; otherwise `ttc_s = None` and
+  `ttc_valid = False` (never negative or infinite). Uncertainty is propagated
+  to first order from the filter covariance `P`:
+
+```text
+var_TTC = var_d / v^2 + d^2 * var_v / v^4 - 2 * d * cov_dv / v^3
+```
+
+- **Per-vehicle `est_conf` Formula (`compute_est_conf` in `module.py`)**:
+  returns `0.0` if `not calib_ok` or `dist_m is None`. Otherwise, all terms
+  live in `[0, 1]` and are configured under `m3.confidence`:
+
+```text
+c_det   = clip(track.conf, 0, 1)
+c_track = 0.5 * (clip(hits / min_hits_full, 0, 1) + clip(age / min_age_full, 0, 1))
+c_innov = 0.5                                                     if no NIS yet
+          exp(-max(0, last_nis) / innov_nis_scale)                otherwise
+        * max(0, 1 - reject_penalty * consecutive_rejects)
+c_sigma = exp(-max(0, sigma_m / max(dist_m, 1e-3)) / rel_sigma_scale)
+c_role  = clip(role_stable_count / role_stable_full, 0, 1)
+
+base    = (w_det*c_det + w_track*c_track + w_innov*c_innov
+           + w_sigma*c_sigma + w_role*c_role) / w_sum
+
+est_conf = base
+         * (inconsistent_conf_scale if 'dist_inconsistent' in flags else 1)
+         * (lane_fallback_conf_scale if 'lane_fallback' in flags else 1)
+         * (truncated_conf_scale if 'box_truncated' in flags else 1)
+         * (occlusion_conf_scale if 'occluded' in flags else 1)
+```
+
+  Occlusion is flagged (`'occluded'`) when a non-lost box is overlapped by a
+  strictly larger non-lost box by at least `m3.occlusion_iou_thresh` of its
+  own area. Every term is monotonic: degrading any single input never
+  increases `est_conf`.
+- **Scene summary (`SpatialEstimation.process` in `module.py`)**: computes
+  `nearest_oncoming` (active `OPPOSITE` + `ONCOMING`), `lead_ahead` (active
+  `EGO_AHEAD`), `n_oncoming`, and `recent_oncoming_lost`. The latter remains
+  `True` for `m3.recent_lost_window_s` whenever a previously confirmed
+  `ONCOMING` or `OPPOSITE` track becomes `lost` or disappears, preventing a
+  vanished hazard from reading as clear.
+- **Ego speed (`src/sova/m3_spatial/ego_speed.py`)**: provides
+  `ManualEgoSpeed`, `FileEgoSpeed` (CSV), optional `NMEAEgoSpeed` (`$GPRMC` /
+  `$GPVTG` with XOR checksum verification, guarded against absent serial/GPS),
+  and `NullEgoSpeed`. Any reading older than `m3.ego_speed.stale_s` marks
+  `valid = False`.
+- **Fault safety (`SpatialEstimation.process`)**: missing/mismatched
+  calibration or `m1.ok=False` / `m2.ok=False` returns `ok=True` with
+  conservative outputs (`calib_ok=False` when uncalibrated/mismatched,
+  `lane_fallback` when M2 is invalid, empty vehicles when M1 fails while still
+  preserving `recent_oncoming_lost`). Unexpected exceptions are logged and
+  return `ok=False`, never raising. `image_quality` stays `1.0` until Day 18.

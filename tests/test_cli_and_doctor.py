@@ -28,6 +28,7 @@ def test_implemented_commands_not_stubs() -> None:
     assert "m1-demo" not in STUB_COMMANDS
     assert "m1-run" not in STUB_COMMANDS
     assert "calibrate" not in STUB_COMMANDS
+    assert "m3-demo" not in STUB_COMMANDS
 
 
 def test_doctor_runs_without_crashing(monkeypatch: pytest.MonkeyPatch) -> None:

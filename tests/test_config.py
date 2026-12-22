@@ -57,12 +57,24 @@ def test_load_default_config_matches_interfaces() -> None:
     assert cfg.m3.calibration.default_camera_height_m == pytest.approx(1.5)
     assert cfg.m3.calibration.overlay_distances_m == (10.0, 20.0, 30.0, 50.0, 80.0, 100.0)
     assert cfg.m3.kf.gate_chi2 == pytest.approx(9.0)
+    assert cfg.m3.kf.init_vel_sigma_mps == pytest.approx(25.0)
+    assert cfg.m3.kf.reset_lost_frames == 5
+    assert cfg.m3.kf.reset_jump_m == pytest.approx(25.0)
+    assert cfg.m3.kf.reset_max_rejects == 3
+    assert cfg.m3.motion_fd_window_s == pytest.approx(0.5)
+    assert cfg.m3.occlusion_iou_thresh == pytest.approx(0.15)
+    assert cfg.m3.confidence.min_hits_full == 8
+    assert cfg.m3.confidence.truncated_conf_scale == pytest.approx(0.70)
+    assert cfg.m3.confidence.occlusion_conf_scale == pytest.approx(0.65)
     assert cfg.m3.eps_v_closing_mps == pytest.approx(0.5)
     assert cfg.m3.min_track_hits == 5
     assert cfg.m3.lane_role_min_frames == 3
     assert cfg.m3.recent_lost_window_s == pytest.approx(2.0)
     assert cfg.m3.ego_speed.mode == "manual"
     assert cfg.m3.ego_speed.manual_kmh == pytest.approx(30.0)
+    assert cfg.m3.ego_speed.file_path == ""
+    assert cfg.m3.ego_speed.serial_port == "auto"
+    assert cfg.m3.ego_speed.serial_baud == 9600
     assert cfg.m4.delta_v_mps == pytest.approx(8.0)
     assert cfg.m4.truck_length_m == pytest.approx(12.0)
     assert cfg.m4.perception_range_m == pytest.approx(100.0)

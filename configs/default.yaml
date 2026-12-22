@@ -153,6 +153,26 @@ m3:
     q_acc: 2.0
     r_scale: 1.0
     gate_chi2: 9.0
+    init_vel_sigma_mps: 25.0
+    reset_lost_frames: 5
+    reset_jump_m: 25.0
+    reset_max_rejects: 3
+  motion_fd_window_s: 0.5
+  occlusion_iou_thresh: 0.15
+  confidence:
+    min_hits_full: 8
+    min_age_full: 10
+    rel_sigma_scale: 0.35
+    role_stable_full: 5
+    innov_nis_scale: 4.0
+    reject_penalty: 0.15
+    truncated_conf_scale: 0.70
+    occlusion_conf_scale: 0.65
+    w_det: 0.20
+    w_track: 0.15
+    w_innov: 0.20
+    w_sigma: 0.25
+    w_role: 0.20
   eps_v_closing_mps: 0.5
   min_track_hits: 5
   lane_role_min_frames: 3
@@ -161,6 +181,9 @@ m3:
     mode: manual
     manual_kmh: 30.0
     stale_s: 2.0
+    file_path: ""
+    serial_port: auto
+    serial_baud: 9600
 
 m4:
   delta_v_mps: 8.0              # assumed speed advantage of the following car over the truck

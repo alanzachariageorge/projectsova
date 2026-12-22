@@ -197,12 +197,41 @@ Rules:
         default_camera_height_m: 1.5
         default_lateral_offset_m: 0.0
         overlay_distances_m: [10, 20, 30, 50, 80, 100]
-      kf: {q_acc: 2.0, r_scale: 1.0, gate_chi2: 9.0}
+      kf:
+        q_acc: 2.0
+        r_scale: 1.0
+        gate_chi2: 9.0
+        init_vel_sigma_mps: 25.0
+        reset_lost_frames: 5
+        reset_jump_m: 25.0
+        reset_max_rejects: 3
+      motion_fd_window_s: 0.5
+      occlusion_iou_thresh: 0.15
+      confidence:
+        min_hits_full: 8
+        min_age_full: 10
+        rel_sigma_scale: 0.35
+        role_stable_full: 5
+        innov_nis_scale: 4.0
+        reject_penalty: 0.15
+        truncated_conf_scale: 0.70
+        occlusion_conf_scale: 0.65
+        w_det: 0.20
+        w_track: 0.15
+        w_innov: 0.20
+        w_sigma: 0.25
+        w_role: 0.20
       eps_v_closing_mps: 0.5
       min_track_hits: 5
       lane_role_min_frames: 3
       recent_lost_window_s: 2.0
-      ego_speed: {mode: manual, manual_kmh: 30.0, stale_s: 2.0}
+      ego_speed:
+        mode: manual
+        manual_kmh: 30.0
+        stale_s: 2.0
+        file_path: ""
+        serial_port: auto
+        serial_baud: 9600
     m4:
       delta_v_mps: 8.0              # assumed speed advantage of the following car over the truck
       truck_length_m: 12.0          # measure your vehicle
@@ -236,3 +265,4 @@ Rules:
 - 2026-12-21 (Day 7, tag `day07`): No changes to v1 enums, data types, or UART protocol. Added `m2.{ufld_roi,road_edge,hybrid,geometry,synthetic,confidence,classical}` keys (incl. `async_max_age_s`, `ego_max_mean_sat`, `ego_max_dark_frac`) to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Finished M2 with non-blocking `AsyncUFLDWorker` in interactive `m2-demo`, anti-flicker hybrid holding, and HSV road-surface validation rejecting coloured/dark occlusions.
 - 2026-12-22 (Day 8, tag `day08`): No changes to v1 enums, data types, or UART protocol. Added `m3.pixel_sigma_px` (`3.0`) and `m3.calibration.{path,nominal_hfov_deg,default_camera_height_m,default_lateral_offset_m,overlay_distances_m}` to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Implemented `CameraModel` + YAML persistence (`src/sova/m3_spatial/calibration.py`), `pixel_to_ground`/`ground_to_pixel`/`distance_uncertainty`/`calibrated_ego_ref_x_bottom` (`src/sova/m3_spatial/ground_plane.py`), `calibrate {intrinsics,extrinsics,validate,overlay}` CLI (`src/sova/m3_spatial/calib_cli.py`), and `ego_ref_provider` wiring from `cli.py` into `LaneUnderstanding` (camera-centre fallback when uncalibrated). Added `docs/CALIBRATION.md`.
 - 2026-12-22 (Day 9, tag `day09`): No changes to v1 enums, data types, or UART protocol. Added `m3.{dist_consistency_tol,size_prior_rel_sigma,bbox_width_sigma_px,edge_margin_px,inconsistent_conf_scale,lane_fallback_conf_scale,off_road_half_width_lanes,direction_window_frames,direction_min_span_s,direction_bbox_growth_eps}` to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Implemented `src/sova/m3_spatial/{association,distance,direction,overlay}.py` and `tools/m3_preview.py`; `dist_filtered_m`, `v_rel_mps`, and `ttc_s` stay `None` (`ttc_valid=False`) until Day 10.
+- 2026-12-22 (Day 10, tag `day10`): No changes to v1 enums, data types, or UART protocol. Added `m3.kf.{init_vel_sigma_mps,reset_lost_frames,reset_jump_m,reset_max_rejects}`, `m3.{motion_fd_window_s,occlusion_iou_thresh}`, `m3.confidence.*`, and `m3.ego_speed.{file_path,serial_port,serial_baud}` to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Implemented `src/sova/m3_spatial/{kalman,motion,ego_speed,module}.py` (`SpatialEstimation.process() -> M3Output`); CLI `m3-demo` is active. `M3Output.image_quality` stays `1.0` until Day 18.

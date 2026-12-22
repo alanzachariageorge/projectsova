@@ -192,6 +192,27 @@ class KalmanConfig:
     q_acc: float
     r_scale: float
     gate_chi2: float
+    init_vel_sigma_mps: float
+    reset_lost_frames: int
+    reset_jump_m: float
+    reset_max_rejects: int
+
+
+@dataclass(frozen=True)
+class M3ConfidenceConfig:
+    min_hits_full: int
+    min_age_full: int
+    rel_sigma_scale: float
+    role_stable_full: int
+    innov_nis_scale: float
+    reject_penalty: float
+    truncated_conf_scale: float
+    occlusion_conf_scale: float
+    w_det: float
+    w_track: float
+    w_innov: float
+    w_sigma: float
+    w_role: float
 
 
 @dataclass(frozen=True)
@@ -199,6 +220,9 @@ class EgoSpeedConfig:
     mode: str
     manual_kmh: float
     stale_s: float
+    file_path: str
+    serial_port: str
+    serial_baud: int
 
 
 @dataclass(frozen=True)
@@ -227,6 +251,9 @@ class M3Config:
     direction_bbox_growth_eps: float
     calibration: M3CalibrationConfig
     kf: KalmanConfig
+    motion_fd_window_s: float
+    occlusion_iou_thresh: float
+    confidence: M3ConfidenceConfig
     eps_v_closing_mps: float
     min_track_hits: int
     lane_role_min_frames: int
@@ -877,6 +904,9 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
             "direction_bbox_growth_eps",
             "calibration",
             "kf",
+            "motion_fd_window_s",
+            "occlusion_iou_thresh",
+            "confidence",
             "eps_v_closing_mps",
             "min_track_hits",
             "lane_role_min_frames",
@@ -934,19 +964,105 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
     }
 
     kf_d = _require_mapping(m3_d["kf"], "m3.kf")
-    _check_keys(kf_d, {"q_acc", "r_scale", "gate_chi2"}, "m3.kf")
+    _check_keys(
+        kf_d,
+        {
+            "q_acc",
+            "r_scale",
+            "gate_chi2",
+            "init_vel_sigma_mps",
+            "reset_lost_frames",
+            "reset_jump_m",
+            "reset_max_rejects",
+        },
+        "m3.kf",
+    )
     kf = KalmanConfig(
         q_acc=_as_float(kf_d["q_acc"], "m3.kf.q_acc", gt_zero=True),
         r_scale=_as_float(kf_d["r_scale"], "m3.kf.r_scale", gt_zero=True),
         gate_chi2=_as_float(kf_d["gate_chi2"], "m3.kf.gate_chi2", gt_zero=True),
+        init_vel_sigma_mps=_as_float(
+            kf_d["init_vel_sigma_mps"], "m3.kf.init_vel_sigma_mps", gt_zero=True
+        ),
+        reset_lost_frames=_as_int(kf_d["reset_lost_frames"], "m3.kf.reset_lost_frames", min_value=1),
+        reset_jump_m=_as_float(kf_d["reset_jump_m"], "m3.kf.reset_jump_m", gt_zero=True),
+        reset_max_rejects=_as_int(kf_d["reset_max_rejects"], "m3.kf.reset_max_rejects", min_value=1),
+    )
+
+    m3_conf_d = _require_mapping(m3_d["confidence"], "m3.confidence")
+    _check_keys(
+        m3_conf_d,
+        {
+            "min_hits_full",
+            "min_age_full",
+            "rel_sigma_scale",
+            "role_stable_full",
+            "innov_nis_scale",
+            "reject_penalty",
+            "truncated_conf_scale",
+            "occlusion_conf_scale",
+            "w_det",
+            "w_track",
+            "w_innov",
+            "w_sigma",
+            "w_role",
+        },
+        "m3.confidence",
+    )
+    w_det = _as_float(m3_conf_d["w_det"], "m3.confidence.w_det", min_value=0.0)
+    w_track = _as_float(m3_conf_d["w_track"], "m3.confidence.w_track", min_value=0.0)
+    w_innov = _as_float(m3_conf_d["w_innov"], "m3.confidence.w_innov", min_value=0.0)
+    w_sigma = _as_float(m3_conf_d["w_sigma"], "m3.confidence.w_sigma", min_value=0.0)
+    w_role = _as_float(m3_conf_d["w_role"], "m3.confidence.w_role", min_value=0.0)
+    if (w_det + w_track + w_innov + w_sigma + w_role) <= 0.0:
+        raise ConfigError("m3.confidence: sum of weights must be > 0")
+    m3_confidence = M3ConfidenceConfig(
+        min_hits_full=_as_int(m3_conf_d["min_hits_full"], "m3.confidence.min_hits_full", min_value=1),
+        min_age_full=_as_int(m3_conf_d["min_age_full"], "m3.confidence.min_age_full", min_value=1),
+        rel_sigma_scale=_as_float(
+            m3_conf_d["rel_sigma_scale"], "m3.confidence.rel_sigma_scale", gt_zero=True
+        ),
+        role_stable_full=_as_int(
+            m3_conf_d["role_stable_full"], "m3.confidence.role_stable_full", min_value=1
+        ),
+        innov_nis_scale=_as_float(
+            m3_conf_d["innov_nis_scale"], "m3.confidence.innov_nis_scale", gt_zero=True
+        ),
+        reject_penalty=_as_float(
+            m3_conf_d["reject_penalty"], "m3.confidence.reject_penalty", min_value=0.0, max_value=1.0
+        ),
+        truncated_conf_scale=_as_float(
+            m3_conf_d["truncated_conf_scale"],
+            "m3.confidence.truncated_conf_scale",
+            min_value=0.0,
+            max_value=1.0,
+        ),
+        occlusion_conf_scale=_as_float(
+            m3_conf_d["occlusion_conf_scale"],
+            "m3.confidence.occlusion_conf_scale",
+            min_value=0.0,
+            max_value=1.0,
+        ),
+        w_det=w_det,
+        w_track=w_track,
+        w_innov=w_innov,
+        w_sigma=w_sigma,
+        w_role=w_role,
     )
 
     ego_d = _require_mapping(m3_d["ego_speed"], "m3.ego_speed")
-    _check_keys(ego_d, {"mode", "manual_kmh", "stale_s"}, "m3.ego_speed")
+    _check_keys(
+        ego_d,
+        {"mode", "manual_kmh", "stale_s", "file_path", "serial_port", "serial_baud"},
+        "m3.ego_speed",
+    )
     ego_speed = EgoSpeedConfig(
         mode=_as_str(ego_d["mode"], "m3.ego_speed.mode", choices={"manual", "file", "gps", "none"}),
         manual_kmh=_as_float(ego_d["manual_kmh"], "m3.ego_speed.manual_kmh", min_value=0.0),
         stale_s=_as_float(ego_d["stale_s"], "m3.ego_speed.stale_s", gt_zero=True),
+        file_path=_as_str(ego_d["file_path"], "m3.ego_speed.file_path", non_empty=False),
+        serial_port=_as_str(ego_d["serial_port"], "m3.ego_speed.serial_port"),
+        serial_baud=_as_int(ego_d["serial_baud"], "m3.ego_speed.serial_baud", min_value=1),
     )
 
     m3 = M3Config(
@@ -985,6 +1101,16 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
         ),
         calibration=calibration,
         kf=kf,
+        motion_fd_window_s=_as_float(
+            m3_d["motion_fd_window_s"], "m3.motion_fd_window_s", gt_zero=True
+        ),
+        occlusion_iou_thresh=_as_float(
+            m3_d["occlusion_iou_thresh"],
+            "m3.occlusion_iou_thresh",
+            min_value=0.0,
+            max_value=1.0,
+        ),
+        confidence=m3_confidence,
         eps_v_closing_mps=_as_float(m3_d["eps_v_closing_mps"], "m3.eps_v_closing_mps", min_value=0.0),
         min_track_hits=_as_int(m3_d["min_track_hits"], "m3.min_track_hits", min_value=1),
         lane_role_min_frames=_as_int(

@@ -1,6 +1,6 @@
 # SOVA project state
 Last updated: 2026-12-22
-Current day: 9
+Current day: 10
 
 ## Day log
 | Day | Scope | Status | Tag | Notes |
@@ -14,7 +14,7 @@ Current day: 9
 | 7 | M2 lane structure + fallback | done | day07 | Async `hybrid` (Direct-ROI UFLD + HSV ridge + Lab road-edge), road-surface occlusion check, anti-flicker hold, 1x `m2-demo` (`34 FPS, p95=42ms`), 128 tests pass |
 | 8 | Calibration + ground plane | done (pending real data) | day08 | `calibration.py`, `ground_plane.py`, `calib_cli.py`, M2 `ego_ref_provider` wiring, `docs/CALIBRATION.md`, nominal overlay check; 146 tests pass |
 | 9 | M3 association + fused distance | done | day09 | `association.py`, `distance.py`, `direction.py`, `overlay.py`, `tools/m3_preview.py`; 153 tests pass |
-| 10 | M3 Kalman, v_rel, TTC, ego speed | todo | | |
+| 10 | M3 Kalman, v_rel, TTC, ego speed | done | day10 | `kalman.py`, `motion.py`, `ego_speed.py`, `module.py`, `m3-demo` CLI; 160 tests pass |
 | 11 | M4 rule engine | todo | | |
 | 12 | M4 FSM, watchdog, simulator | todo | | |
 | 13 | Full pipeline integration | todo | | |
@@ -49,6 +49,7 @@ Current day: 9
 - 2026-12-22 - Side-by-side diff vs `amalh918/SOVA` `m2_lane/processor.py` on `road1.mp4` (`1920x1080`) proved raw UFLD tensors matched (`±0.01`) but our hardcoded `ransac_inlier_px=8.0` and random 3-pt RANSAC dropped clean 1080p lanes (`road1 f=528` `slot 1 res=8.2 px`, `slot 3 res=7.2 px`), and `ego_max_mean_sat=65.0` dropped `f=528` (`S=66.6`). Fixed by scaling pixel tolerances with `img_width / 1280.0`, adding a direct quadratic fit fast-path before RANSAC, setting `ufld_roi` to `0.32..0.68` (matching `ref_sova` above the hood) and `ref_row_frac=0.67`, and raising `ego_max_mean_sat` to `115.0` (passes wet sky-tinted asphalt `S=100.7` in `road2.mp4`, still rejects `video2 f=3572` blue shirt `S=132.0`). Also restricted crossing suppression in `geometry.py` to the observed overlapping vertical band `[ov_lo, ov_hi]` so converging lanes are never falsely rejected above the vanishing point.
 - 2026-12-22 - Added `m3.pixel_sigma_px` (`3.0`) and `m3.calibration.*` config keys to `configs/default.yaml`, `src/sova/config.py`, and `docs/INTERFACES.md` section 5 for Day 8; kept `src/sova/types.py` unchanged. Used pitch > 0 = tilted downward (`horizon_y = cy - fy * tan(pitch_rad)`), roll assumed 0, point-wise `cv2.undistortPoints` / `cv2.projectPoints`, and NumPy per-image RMS error after OpenCV `5.1.0` rejected `cv2.norm(CV_32FC1, CV_32FC2)`. Wired calibrated `ego_ref_x_bottom` into M2 via `ego_ref_provider` from `cli.py` so M2 does not import M3 directly. Did NOT create a fake `configs/calibration.yaml`.
 - 2026-12-22 - Added Day 9 `m3.{dist_consistency_tol,size_prior_rel_sigma,bbox_width_sigma_px,edge_margin_px,inconsistent_conf_scale,lane_fallback_conf_scale,off_road_half_width_lanes,direction_window_frames,direction_min_span_s,direction_bbox_growth_eps}` config keys to `configs/default.yaml`, `src/sova/config.py`, and `docs/INTERFACES.md` section 5; kept `src/sova/types.py` unchanged. Kept `dist_filtered_m`, `v_rel_mps`, `ttc_s` as `None` (`ttc_valid=False`) until Day 10. Placed Day 9 preview wiring in `Day9SpatialEstimator` (`src/sova/m3_spatial/overlay.py`) and `tools/m3_preview.py` rather than creating a stub `m3_spatial/module.py` ahead of Day 10. Enforced safety contract: missing calibration, size mismatch, or above-horizon bottom center always returns `dist_m=None` with a flag (never substitutes size prior).
+- 2026-12-22 - Added Day 10 `m3.kf.{init_vel_sigma_mps,reset_lost_frames,reset_jump_m,reset_max_rejects}`, `m3.{motion_fd_window_s,occlusion_iou_thresh}`, `m3.confidence.*`, and `m3.ego_speed.{file_path,serial_port,serial_baud}` to `configs/default.yaml`, `src/sova/config.py`, and `docs/INTERFACES.md` section 5; kept `src/sova/types.py` unchanged. Used Joseph-form 2-state `[d, v]` CV Kalman update with single-outlier NIS gating and reset on lost > `reset_lost_frames`, `reset_max_rejects` consecutive rejections, or 2 consecutive rejections >= `reset_jump_m`. Tracked confirmed `ONCOMING`/`OPPOSITE` losses across both `TrackState.lost` and disappeared tracks so `recent_oncoming_lost` stays `True` for `recent_lost_window_s`. Kept `image_quality=1.0` placeholder until Day 18.
 
 ## Parameters changed from configs/default.yaml (value - evidence)
 
@@ -59,7 +60,11 @@ Current day: 9
   - `FileSource (synthetic 720p)` 1280x720 (150 frames, container fps=30.00): 422.7 FPS, mean=2.34 ms, p50=2.04 ms, p95=4.03 ms, drops=0.
   - Camera index 0: not detected / failed to open (skipped).
 - Replay CLI smoke check (`video1.mp4`, deterministic, 30 frames): avg FPS=831.8, read mean=1.36 ms, p50=0.94 ms, p95=2.97 ms.
-- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `153 passed in 13.64s`.
+- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `160 passed in 11.20s`.
+- Day 10 `m3-demo` headless check (`road1.mp4`, `1920x1080`, `--backend hybrid --deterministic --max-frames 30`, using existing lower-accuracy `source=nominal_hfov` `configs/calibration.yaml`, CPU):
+  - `frames=30, vehicle_obs=94, with_ttc=35, oncoming_frames=0, recent_lost_frames=0, avg_fps=5.20`
+  - `m3: mean=0.74ms p50=0.71ms p95=1.08ms`
+  - Visually inspected `logs/m3_day10_road1_demo.png`: `#2 EGO_AHEAD 23.5m v=-0.7m/s TTC=36.0s SAME`; stationary hood false detection `#3 UNKNOWN 1.5m v=-0.0m/s TTC=- STAT [INC]`.
 - Day 9 `tools/m3_preview.py` headless check (`road1.mp4`, `1920x1080`, `--backend hybrid --deterministic --max-frames 30`, using existing lower-accuracy `source=nominal_hfov` `configs/calibration.yaml`, CPU):
   - `frames=30, vehicle_obs=94, with_dist=94, inconsistent=26, lane_fallback=0, oncoming_obs=0, avg_fps=5.11`
   - `m3_day9: mean=0.48ms p50=0.50ms p95=0.59ms`
@@ -126,13 +131,14 @@ Current day: 9
 - Day 8 interactive GUI windows (`calibrate extrinsics`, `calibrate validate`) were not visually verified because no chessboard photos or marker clips exist yet; non-interactive/synthetic unit tests passed.
 - Day 9 `tools/m3_preview.py --show` interactive OpenCV GUI was not visually verified in this session (ran headless `--deterministic` and inspected saved PNG `logs/m3_day9_road1_preview.png`).
 - Day 9 preview ran against the user's `source=nominal_hfov` `configs/calibration.yaml` (lower accuracy, not chessboard-calibrated); distance accuracy against real ground markers is still unmeasured. Also on `road1.mp4`, YOLOv8n detects the ego vehicle's hood as a vehicle (`#3`), and the divided-highway right lane is labeled `OPPOSITE` under the undivided two-way `traffic_side: left` assumption.
+- Day 10 `m3-demo --show` interactive OpenCV GUI was not visually verified in this session (ran headless `--deterministic` and inspected saved PNG `logs/m3_day10_road1_demo.png`). Real GPS serial hardware (`NMEAEgoSpeed`) was not verified (unit-tested with synthetic NMEA sentences and absent-port guard). Real-road TTC accuracy against ground truth is unmeasured (only synthetic pinhole 150 m @ -15 m/s scenario tested).
 
 ## BLOCKERS (needs a human)
 - Day 8 real calibration data missing: `data/calib/` contains no 9×6 chessboard photos, camera height/lateral offset measurements, or 10–50 m ground-marker video clip. Real RMS reprojection error and real marker validation errors are **not measured yet** (`configs/calibration.yaml` intentionally not fabricated).
 
 ## Next-day first steps
 - Day 8 (human): capture 20+ chessboard photos (9×6 inner corners) into `data/calib/chessboard/`, measure `h_cam_m` and `lateral_offset_m`, record a flat straight road clip with markers at 10–50 m, then run `calibrate intrinsics`, `calibrate extrinsics`, `calibrate validate`, and `calibrate overlay` to replace the nominal-HFOV `configs/calibration.yaml` with a real chessboard calibration.
-- Day 10: M3 Kalman filter, `v_rel`, TTC, per-vehicle `est_conf`, `SceneSummary`, `EgoSpeed` providers, `src/sova/m3_spatial/module.py`, and `python -m sova m3-demo`.
+- Day 11: M4 rule engine and overtaking-gap math (`rules.py`, `risk.py`, `confidence.py`, `tests/scenarios/m4_cases.yaml`, `tests/test_m4_rules.py`). Confirm real `m4.truck_length_m` measurement.
 
 ## Command cheat sheet
 python -m sova doctor
@@ -148,6 +154,7 @@ python -m sova calibrate extrinsics --video data/raw/road1.mp4 --mode horizon
 python -m sova calibrate validate --video data/raw/<markers>.mp4 --markers 10,20,30,40,50
 python -m sova calibrate overlay --source data/raw/road1.mp4 --allow-nominal --out docs/figures/calib
 python tools/m3_preview.py --source data/raw/road1.mp4 --show
+python -m sova m3-demo --source data/raw/road1.mp4 --show
 python tools/m1_stats.py logs/m1_video3.jsonl
 python tools/benchmark_io.py
 python tools/benchmark_m1.py --video data/raw/video3.mp4 --max-frames 30

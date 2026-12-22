@@ -7,7 +7,6 @@ import sys
 from typing import Sequence
 
 STUB_COMMANDS: dict[str, int] = {
-    "m3-demo": 10,
     "sim-run": 12,
     "run": 13,
     "hw-test": 14,
@@ -230,6 +229,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="Allow lower-accuracy nominal-HFOV model when calibration YAML is absent",
     )
 
+    m3d = subparsers.add_parser(
+        "m3-demo", help="Run M1 + M2 + M3 demo (roles, distance, v_rel, TTC; no decision)"
+    )
+    m3d.add_argument("--source", required=True, help="Camera index, video path, or stream URL")
+    m3d.add_argument(
+        "--backend",
+        choices=("ufld", "classical", "hybrid", "auto"),
+        default="auto",
+        help="M2 lane backend (default: auto)",
+    )
+    m3d.add_argument("--calib", default=None, help="Calibration YAML path override")
+    m3d.add_argument("--gps-port", default=None, help="Optional GPS serial port override")
+    m3d.add_argument("--ego-speed-file", default=None, help="Optional CSV ego speed file override")
+    m3d.add_argument("--ego-speed-kmh", type=float, default=None, help="Manual ego speed (km/h)")
+    m3d.add_argument("--show", action="store_true", help="Show OpenCV M3 HUD window")
+    m3d.add_argument(
+        "--deterministic",
+        action="store_true",
+        help="Process every frame sequentially without skipping or async UFLD",
+    )
+    m3d.add_argument("--max-frames", type=int, default=None, help="Stop after N frames")
+    m3d.add_argument(
+        "--save-screenshot",
+        default=None,
+        help="Optional path to save the last rendered frame as PNG",
+    )
+
     for cmd, day in STUB_COMMANDS.items():
         subparsers.add_parser(cmd, help=f"Not implemented yet (Day {day})")
 
@@ -408,6 +434,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                 frame_index=args.frame_index,
                 allow_nominal=args.allow_nominal,
             )
+
+    if args.command == "m3-demo":
+        from sova.m3_spatial.module import m3_demo_command
+
+        return m3_demo_command(
+            source_spec=args.source,
+            cfg=cfg,
+            backend=args.backend,
+            calib_path=args.calib,
+            gps_port=args.gps_port,
+            ego_speed_file=args.ego_speed_file,
+            ego_speed_kmh=args.ego_speed_kmh,
+            show=args.show,
+            deterministic=args.deterministic,
+            max_frames=args.max_frames,
+            save_screenshot=args.save_screenshot,
+        )
 
     parser.print_help()
     return 2

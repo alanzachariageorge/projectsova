@@ -110,8 +110,10 @@ class Day9SpatialEstimator:
 
 
 def format_vehicle_label(vs: VehicleState) -> str:
-    """Format a compact HUD label showing ID, role, distance, sigma, and direction."""
-    if vs.dist_m is not None:
+    """Format a compact HUD label showing ID, role, distance, v_rel, TTC, and direction."""
+    if vs.dist_filtered_m is not None:
+        dist_txt = f"{vs.dist_filtered_m:.1f}m"
+    elif vs.dist_m is not None:
         if vs.dist_sigma_m is not None:
             dist_txt = f"{vs.dist_m:.1f}+-{vs.dist_sigma_m:.1f}m"
         else:
@@ -119,11 +121,27 @@ def format_vehicle_label(vs: VehicleState) -> str:
     else:
         dist_txt = "n/a"
 
-    dir_txt = _DIRECTION_SHORT.get(vs.direction, "UNK")
-    label = f"#{vs.track_id} {vs.lane_role.value} {dist_txt} {dir_txt}"
+    parts = [f"#{vs.track_id}", vs.lane_role.value, dist_txt]
+    if vs.v_rel_mps is not None:
+        parts.append(f"v={vs.v_rel_mps:+.1f}m/s")
+    if vs.ttc_valid and vs.ttc_s is not None:
+        parts.append(f"TTC={vs.ttc_s:.1f}s")
+    elif vs.v_rel_mps is not None:
+        parts.append("TTC=-")
+    parts.append(_DIRECTION_SHORT.get(vs.direction, "UNK"))
+    label = " ".join(parts)
+
     key_flags = [
         tag
-        for tag in ("dist_inconsistent", "lane_fallback", "above_horizon", "no_calibration", "calib_size_mismatch")
+        for tag in (
+            "dist_inconsistent",
+            "lane_fallback",
+            "above_horizon",
+            "no_calibration",
+            "calib_size_mismatch",
+            "occluded",
+            "kf_outlier_rejected",
+        )
         if tag in vs.flags
     ]
     if key_flags:
@@ -133,6 +151,8 @@ def format_vehicle_label(vs: VehicleState) -> str:
             "above_horizon": "ABV",
             "no_calibration": "NOCAL",
             "calib_size_mismatch": "SZMIS",
+            "occluded": "OCC",
+            "kf_outlier_rejected": "OUT",
         }
         label += " [" + ",".join(short_map[k] for k in key_flags) + "]"
     return label
