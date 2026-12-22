@@ -1,0 +1,335 @@
+# Table-driven Day 11 M4 decision rule test cases (36 scenarios).
+#
+# Base overrides applied to configs/default.yaml unless overridden per case:
+#   m4.perception_range_m: 250.0  (so clear-road SAFE cases are reachable)
+#
+# Default geometry with configs/default.yaml:
+#   T_total = (12.0 + 8.0 + 4.5 + 8.0) / 8.0 + 2.0 = 6.0625 s
+#   k_ttc_safety * T_total = 1.5 * 6.0625 = 9.09375 s
+#   d_required(v) = 6.0625 * v + 28.0
+#   At ego = 5.0 m/s, assumed_oncoming = 60 km/h (16.6667 m/s):
+#     v_close_assumed = 21.6667 m/s -> d_req = 159.3542 m
+
+base_overrides:
+  - m4.perception_range_m=250.0
+
+cases:
+  # --- Clear road / SAFE cases ---
+  - name: clear_road_good_conf_range_ok
+    ego_mps: 5.0
+    lane_conf: 0.85
+    expected: SAFE
+    expected_reasons_include: [CLEAR]
+
+  - name: clear_road_zero_ego_speed
+    ego_mps: 0.0
+    lane_conf: 0.90
+    expected: SAFE
+    expected_reasons_include: [CLEAR]
+
+  - name: far_oncoming_slow_adequate_gap_and_ttc
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 200.0, v_rel_mps: -15.0, ttc_s: 13.3, ttc_valid: true, est_conf: 0.85}
+    expected: SAFE
+    expected_reasons_include: [CLEAR]
+
+  - name: distant_lead_beyond_return_gap
+    ego_mps: 5.0
+    lane_conf: 0.80
+    vehicles:
+      - {track_id: 2, lane_role: EGO_AHEAD, direction: SAME_DIR, dist_m: 40.0, v_rel_mps: -1.0, ttc_s: 40.0, ttc_valid: true, est_conf: 0.80}
+    expected: SAFE
+    expected_reasons_include: [CLEAR]
+
+  - name: adjacent_same_vehicle_close_ignored
+    ego_mps: 5.0
+    lane_conf: 0.80
+    vehicles:
+      - {track_id: 3, lane_role: ADJACENT_SAME, direction: SAME_DIR, dist_m: 10.0, v_rel_mps: -2.0, ttc_s: 5.0, ttc_valid: true, est_conf: 0.80}
+    expected: SAFE
+    expected_reasons_include: [CLEAR]
+
+  - name: off_road_vehicle_close_ignored
+    ego_mps: 5.0
+    lane_conf: 0.80
+    vehicles:
+      - {track_id: 4, lane_role: OFF_ROAD, direction: STATIONARY, dist_m: 8.0, v_rel_mps: -5.0, ttc_s: 1.6, ttc_valid: true, est_conf: 0.80}
+    expected: SAFE
+    expected_reasons_include: [CLEAR]
+
+  - name: opposite_receding_same_dir_ignored
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 5, lane_role: OPPOSITE, direction: SAME_DIR, dist_m: 40.0, v_rel_mps: 5.0, ttc_s: null, ttc_valid: false, est_conf: 0.85}
+    expected: SAFE
+    expected_reasons_include: [CLEAR]
+
+  - name: exact_conf_min_boundary_passes
+    ego_mps: 5.0
+    lane_conf: 0.60
+    expected: SAFE
+    expected_reasons_include: [CLEAR]
+
+  # --- Confirmed oncoming distance hazards -> UNSAFE ---
+  - name: oncoming_close
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 50.0, v_rel_mps: -15.0, ttc_s: 3.33, ttc_valid: true, est_conf: 0.85}
+    expected: UNSAFE
+    expected_reasons_include: [ONCOMING_TOO_CLOSE, TTC_TOO_SHORT]
+
+  - name: far_but_fast_oncoming_inside_d_required
+    # d_req(25 m/s) = 179.56 m > 165 m, even though TTC = 165/25 = 6.6 s also triggers
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 165.0, v_rel_mps: -25.0, ttc_s: 12.0, ttc_valid: true, est_conf: 0.85}
+    expected: UNSAFE
+    expected_reasons_include: [ONCOMING_TOO_CLOSE]
+
+  - name: oncoming_slow_measured_uses_ego_speed_floor
+    # Measured closing = 1.0 m/s, ego = 15.0 m/s -> v_close_eff = 15.0 -> d_req = 118.94 m > 100 m
+    ego_mps: 15.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 100.0, v_rel_mps: -1.0, ttc_s: 100.0, ttc_valid: true, est_conf: 0.85}
+    expected: UNSAFE
+    expected_reasons_include: [ONCOMING_TOO_CLOSE]
+
+  - name: stationary_obstacle_in_opposite_lane_close
+    ego_mps: 10.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 7, lane_role: OPPOSITE, direction: STATIONARY, dist_m: 60.0, v_rel_mps: 0.0, ttc_s: null, ttc_valid: false, est_conf: 0.85}
+    expected: UNSAFE
+    expected_reasons_include: [ONCOMING_TOO_CLOSE]
+
+  - name: second_oncoming_vehicle_is_closer_hazard
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 200.0, v_rel_mps: -10.0, ttc_s: 20.0, ttc_valid: true, est_conf: 0.85}
+      - {track_id: 2, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 70.0, v_rel_mps: -18.0, ttc_s: 3.89, ttc_valid: true, est_conf: 0.85}
+    expected: UNSAFE
+    expected_reasons_include: [ONCOMING_TOO_CLOSE]
+
+  - name: oncoming_hazard_beats_low_lane_conf
+    ego_mps: 5.0
+    lane_conf: 0.20
+    lane_synthetic: true
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 60.0, v_rel_mps: -15.0, ttc_s: 4.0, ttc_valid: true, est_conf: 0.20}
+    expected: UNSAFE
+    expected_reasons_include: [ONCOMING_TOO_CLOSE]
+
+  - name: oncoming_hazard_beats_recent_lost
+    ego_mps: 5.0
+    lane_conf: 0.85
+    recent_oncoming_lost: true
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 60.0, v_rel_mps: -15.0, ttc_s: 4.0, ttc_valid: true, est_conf: 0.85}
+    expected: UNSAFE
+    expected_reasons_include: [ONCOMING_TOO_CLOSE]
+
+  - name: oncoming_inconsistent_uses_smaller_raw_dist
+    # dist_filtered=200 m (safe), raw dist_m=80 m with dist_inconsistent -> uses min=80 m -> UNSAFE
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 80.0, dist_filtered_m: 200.0, v_rel_mps: -15.0, ttc_s: 13.3, ttc_valid: true, est_conf: 0.50, flags: [dist_inconsistent]}
+    expected: UNSAFE
+    expected_reasons_include: [ONCOMING_TOO_CLOSE]
+
+  # --- Confirmed TTC hazard -> UNSAFE ---
+  - name: ttc_too_short_even_when_distance_exceeds_d_req
+    # d_req(15) = 118.94 m < 150 m, but ttc=8.0 < 1.5*6.0625=9.09375
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 150.0, v_rel_mps: -15.0, ttc_s: 8.0, ttc_valid: true, est_conf: 0.85}
+    expected: UNSAFE
+    expected_reasons_include: [TTC_TOO_SHORT]
+
+  - name: ttc_at_exact_safety_multiple_is_safe
+    # ttc = 9.09375 is not strictly below k_ttc_safety * T_total
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 200.0, v_rel_mps: -15.0, ttc_s: 9.09375, ttc_valid: true, est_conf: 0.85}
+    expected: SAFE
+    expected_reasons_include: [CLEAR]
+
+  # --- Confirmed lead-vehicle return-gap hazard -> UNSAFE ---
+  - name: lead_vehicle_close
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 9, lane_role: EGO_AHEAD, direction: SAME_DIR, dist_m: 15.0, v_rel_mps: -0.5, ttc_s: 30.0, ttc_valid: true, est_conf: 0.90}
+    expected: UNSAFE
+    expected_reasons_include: [LEAD_TOO_CLOSE]
+
+  - name: lead_vehicle_just_below_min_return_gap
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 9, lane_role: EGO_AHEAD, direction: SAME_DIR, dist_m: 24.9, v_rel_mps: 0.0, ttc_s: null, ttc_valid: false, est_conf: 0.90}
+    expected: UNSAFE
+    expected_reasons_include: [LEAD_TOO_CLOSE]
+
+  - name: lead_vehicle_at_exact_min_return_gap_is_safe
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 9, lane_role: EGO_AHEAD, direction: SAME_DIR, dist_m: 25.0, v_rel_mps: 0.0, ttc_s: null, ttc_valid: false, est_conf: 0.90}
+    expected: SAFE
+    expected_reasons_include: [CLEAR]
+
+  - name: lead_hazard_beats_low_confidence
+    ego_mps: 5.0
+    lane_conf: 0.85
+    image_quality: 0.20
+    vehicles:
+      - {track_id: 9, lane_role: EGO_AHEAD, direction: SAME_DIR, dist_m: 12.0, v_rel_mps: -1.0, ttc_s: 12.0, ttc_valid: true, est_conf: 0.25}
+    expected: UNSAFE
+    expected_reasons_include: [LEAD_TOO_CLOSE]
+
+  # --- Tier 1 validity/freshness failures -> UNCERTAIN ---
+  - name: clear_road_ego_speed_invalid
+    ego_mps: null
+    ego_valid: false
+    lane_conf: 0.85
+    expected: UNCERTAIN
+    expected_reasons_include: [EGO_SPEED_INVALID]
+
+  - name: clear_road_ego_speed_stale
+    ego_mps: 5.0
+    ego_t: 5.0
+    t: 10.0
+    lane_conf: 0.85
+    expected: UNCERTAIN
+    expected_reasons_include: [EGO_SPEED_INVALID]
+
+  - name: calib_invalid
+    ego_mps: 5.0
+    calib_ok: false
+    lane_conf: 0.85
+    expected: UNCERTAIN
+    expected_reasons_include: [CALIB_INVALID]
+
+  - name: stale_input
+    ego_mps: 5.0
+    t: 10.0
+    now_t: 10.5
+    lane_conf: 0.85
+    expected: UNCERTAIN
+    expected_reasons_include: [STALE_INPUT]
+
+  - name: m1_module_failed
+    ego_mps: 5.0
+    m1_ok: false
+    lane_conf: 0.85
+    expected: UNCERTAIN
+    expected_reasons_include: [MODULE_FAILED]
+
+  - name: m2_module_failed
+    ego_mps: 5.0
+    m2_ok: false
+    lane_conf: 0.85
+    expected: UNCERTAIN
+    expected_reasons_include: [MODULE_FAILED]
+
+  - name: m3_module_failed
+    ego_mps: 5.0
+    m3_ok: false
+    lane_conf: 0.85
+    expected: UNCERTAIN
+    expected_reasons_include: [MODULE_FAILED]
+
+  - name: tier1_calib_invalid_even_with_oncoming
+    ego_mps: 5.0
+    calib_ok: false
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 40.0, v_rel_mps: -15.0, ttc_s: 2.67, ttc_valid: true, est_conf: 0.0}
+    expected: UNCERTAIN
+    expected_reasons_include: [CALIB_INVALID]
+
+  # --- Tier 3 uncertainty checks -> UNCERTAIN ---
+  - name: low_lane_confidence
+    ego_mps: 5.0
+    lane_conf: 0.45
+    expected: UNCERTAIN
+    expected_reasons_include: [LANE_UNRELIABLE, LOW_CONFIDENCE]
+
+  - name: missing_lane_confidence_fails_safe
+    ego_mps: 5.0
+    lane_conf: null
+    expected: UNCERTAIN
+    expected_reasons_include: [LANE_UNRELIABLE, LOW_CONFIDENCE]
+
+  - name: synthetic_lane_fails_safe
+    ego_mps: 5.0
+    lane_conf: 0.85
+    lane_synthetic: true
+    expected: UNCERTAIN
+    expected_reasons_include: [LANE_UNRELIABLE, LOW_CONFIDENCE]
+
+  - name: recently_lost_oncoming_never_safe
+    ego_mps: 5.0
+    lane_conf: 0.85
+    recent_oncoming_lost: true
+    expected: UNCERTAIN
+    expected_reasons_include: [OPPOSITE_LOST_RECENTLY]
+
+  - name: d_required_larger_than_perception_range
+    # With default perception_range_m=100.0 and ego=8.33 m/s (30 km/h), d_req=179.56 > 100.0
+    overrides:
+      - m4.perception_range_m=100.0
+    ego_mps: 8.3333
+    lane_conf: 0.85
+    expected: UNCERTAIN
+    expected_reasons_include: [RANGE_INSUFFICIENT]
+
+  - name: low_image_quality_triggers_low_confidence
+    ego_mps: 5.0
+    lane_conf: 0.85
+    image_quality: 0.40
+    expected: UNCERTAIN
+    expected_reasons_include: [LOW_CONFIDENCE]
+
+  - name: low_vehicle_est_conf_triggers_low_confidence
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 200.0, v_rel_mps: -12.0, ttc_s: 16.6, ttc_valid: true, est_conf: 0.35}
+    expected: UNCERTAIN
+    expected_reasons_include: [LOW_CONFIDENCE]
+
+  - name: unconfirmed_tentative_oncoming_close_is_uncertain
+    ego_mps: 5.0
+    lane_conf: 0.85
+    confirmed_track_ids: []
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: 50.0, v_rel_mps: -15.0, ttc_s: 3.33, ttc_valid: true, est_conf: 0.70}
+    expected: UNCERTAIN
+    expected_reasons_include: [UNCONFIRMED_HAZARD, ONCOMING_TOO_CLOSE]
+
+  - name: oncoming_missing_distance_is_uncertain
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: ONCOMING, dist_m: null, v_rel_mps: null, ttc_s: null, ttc_valid: false, est_conf: 0.0}
+    expected: UNCERTAIN
+    expected_reasons_include: [UNRESOLVED_OBSTACLE, LOW_CONFIDENCE]
+
+  - name: opposite_unknown_direction_is_uncertain
+    ego_mps: 5.0
+    lane_conf: 0.85
+    vehicles:
+      - {track_id: 1, lane_role: OPPOSITE, direction: UNKNOWN, dist_m: 190.0, v_rel_mps: null, ttc_s: null, ttc_valid: false, est_conf: 0.75}
+    expected: UNCERTAIN
+    expected_reasons_include: [UNRESOLVED_OBSTACLE]

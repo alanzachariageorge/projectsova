@@ -1,6 +1,6 @@
 # SOVA project state
 Last updated: 2026-12-22
-Current day: 10
+Current day: 11
 
 ## Day log
 | Day | Scope | Status | Tag | Notes |
@@ -15,7 +15,7 @@ Current day: 10
 | 8 | Calibration + ground plane | done (pending real data) | day08 | `calibration.py`, `ground_plane.py`, `calib_cli.py`, M2 `ego_ref_provider` wiring, `docs/CALIBRATION.md`, nominal overlay check; 146 tests pass |
 | 9 | M3 association + fused distance | done | day09 | `association.py`, `distance.py`, `direction.py`, `overlay.py`, `tools/m3_preview.py`; 153 tests pass |
 | 10 | M3 Kalman, v_rel, TTC, ego speed | done | day10 | `kalman.py`, `motion.py`, `ego_speed.py`, `module.py`, `m3-demo` CLI; 160 tests pass |
-| 11 | M4 rule engine | todo | | |
+| 11 | M4 rule engine | done | day11 | `reasons.py`, `confidence.py`, `risk.py`, `rules.py`, 40 YAML cases, 10k-sample randomized safety test; 206 tests pass |
 | 12 | M4 FSM, watchdog, simulator | todo | | |
 | 13 | Full pipeline integration | todo | | |
 | 14 | ESP32 firmware + wiring | todo | | |
@@ -51,6 +51,8 @@ Current day: 10
 - 2026-12-22 - Added Day 9 `m3.{dist_consistency_tol,size_prior_rel_sigma,bbox_width_sigma_px,edge_margin_px,inconsistent_conf_scale,lane_fallback_conf_scale,off_road_half_width_lanes,direction_window_frames,direction_min_span_s,direction_bbox_growth_eps}` config keys to `configs/default.yaml`, `src/sova/config.py`, and `docs/INTERFACES.md` section 5; kept `src/sova/types.py` unchanged. Kept `dist_filtered_m`, `v_rel_mps`, `ttc_s` as `None` (`ttc_valid=False`) until Day 10. Placed Day 9 preview wiring in `Day9SpatialEstimator` (`src/sova/m3_spatial/overlay.py`) and `tools/m3_preview.py` rather than creating a stub `m3_spatial/module.py` ahead of Day 10. Enforced safety contract: missing calibration, size mismatch, or above-horizon bottom center always returns `dist_m=None` with a flag (never substitutes size prior).
 - 2026-12-22 - Added Day 10 `m3.kf.{init_vel_sigma_mps,reset_lost_frames,reset_jump_m,reset_max_rejects}`, `m3.{motion_fd_window_s,occlusion_iou_thresh}`, `m3.confidence.*`, and `m3.ego_speed.{file_path,serial_port,serial_baud}` to `configs/default.yaml`, `src/sova/config.py`, and `docs/INTERFACES.md` section 5; kept `src/sova/types.py` unchanged. Used Joseph-form 2-state `[d, v]` CV Kalman update with single-outlier NIS gating and reset on lost > `reset_lost_frames`, `reset_max_rejects` consecutive rejections, or 2 consecutive rejections >= `reset_jump_m`. Tracked confirmed `ONCOMING`/`OPPOSITE` losses across both `TrackState.lost` and disappeared tracks so `recent_oncoming_lost` stays `True` for `recent_lost_window_s`. Kept `image_quality=1.0` placeholder until Day 18.
 - 2026-12-22 - Fixed choppy/stalled 1x playback in `m3-demo` on 55.75 FPS `video1.mp4` by switching non-deterministic file playback to `FileSource.skip_to_frame()` wall-clock pacing (matching Day 7 `m2-demo`), enabling async UFLD in non-deterministic mode, adjusting `start_wall` on pause/resume, and adding `--speed` (default `1.0`). `--deterministic` still processes every frame sequentially.
+- 2026-12-22 - Kept `src/sova/types.py`, `configs/default.yaml`, and `docs/INTERFACES.md` section 5 unchanged for Day 11 (zero new config keys; parameter-free squashed max-ratio `risk` `r / (1 + r)` and weakest-link `min` `confidence`). Passed M1/M2 context (`now_t`, `lane_conf`, `lane_synthetic`, `m1_ok`, `m2_ok`, `confirmed_track_ids`) as optional keyword args on `evaluate_rules()`; missing `lane_conf` fails safe to `UNCERTAIN`. Treated active `OPPOSITE` `{ONCOMING, STATIONARY, UNKNOWN}` vehicles as opposing-lane obstacles.
+- 2026-12-22 - Randomized 10,000-sample safety test in `tests/test_m4_rules.py` caught an edge case where an active `EGO_AHEAD` vehicle with `dist_m=None` could be masked by a second farther `EGO_AHEAD` vehicle with a known distance. Fixed `assess_situation()` / `evaluate_rules()` to inspect all active `EGO_AHEAD` vehicles and include them in `relevant_vehicles`.
 
 ## Parameters changed from configs/default.yaml (value - evidence)
 
@@ -61,7 +63,7 @@ Current day: 10
   - `FileSource (synthetic 720p)` 1280x720 (150 frames, container fps=30.00): 422.7 FPS, mean=2.34 ms, p50=2.04 ms, p95=4.03 ms, drops=0.
   - Camera index 0: not detected / failed to open (skipped).
 - Replay CLI smoke check (`video1.mp4`, deterministic, 30 frames): avg FPS=831.8, read mean=1.36 ms, p50=0.94 ms, p95=2.97 ms.
-- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `160 passed in 11.20s`.
+- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `206 passed in 21.69s` (incl. `tests/test_m4_rules.py`: `46 passed in 1.97s`, 40 YAML cases + 10,000-sample seeded randomized safety test).
 - Day 10 `m3-demo` headless check (`road1.mp4`, `1920x1080`, `--backend hybrid --deterministic --max-frames 30`, using existing lower-accuracy `source=nominal_hfov` `configs/calibration.yaml`, CPU):
   - `frames=30, vehicle_obs=94, with_ttc=35, oncoming_frames=0, recent_lost_frames=0, avg_fps=5.20`
   - `m3: mean=0.74ms p50=0.71ms p95=1.08ms`
@@ -140,7 +142,7 @@ Current day: 10
 
 ## Next-day first steps
 - Day 8 (human): capture 20+ chessboard photos (9×6 inner corners) into `data/calib/chessboard/`, measure `h_cam_m` and `lateral_offset_m`, record a flat straight road clip with markers at 10–50 m, then run `calibrate intrinsics`, `calibrate extrinsics`, `calibrate validate`, and `calibrate overlay` to replace the nominal-HFOV `configs/calibration.yaml` with a real chessboard calibration.
-- Day 11: M4 rule engine and overtaking-gap math (`rules.py`, `risk.py`, `confidence.py`, `tests/scenarios/m4_cases.yaml`, `tests/test_m4_rules.py`). Confirm real `m4.truck_length_m` measurement.
+- Day 12: M4 FSM, hysteresis, watchdog, and scenario simulator (`fsm.py`, `module.py`, `sim/scenario_gen.py`, 8+ scenarios, `sim-run` CLI). Confirm real `m4.truck_length_m` measurement in `configs/default.yaml`.
 
 ## Command cheat sheet
 python -m sova doctor
@@ -157,6 +159,7 @@ python -m sova calibrate validate --video data/raw/<markers>.mp4 --markers 10,20
 python -m sova calibrate overlay --source data/raw/road1.mp4 --allow-nominal --out docs/figures/calib
 python tools/m3_preview.py --source data/raw/road1.mp4 --show
 python -m sova m3-demo --source data/raw/road1.mp4 --show
+python -m pytest tests/test_m4_rules.py -q
 python tools/m1_stats.py logs/m1_video3.jsonl
 python tools/benchmark_io.py
 python tools/benchmark_m1.py --video data/raw/video3.mp4 --max-frames 30

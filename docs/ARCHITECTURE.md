@@ -308,3 +308,116 @@ est_conf = base
   `lane_fallback` when M2 is invalid, empty vehicles when M1 fails while still
   preserving `recent_oncoming_lost`). Unexpected exceptions are logged and
   return `ok=False`, never raising. `image_quality` stays `1.0` until Day 18.
+
+## M4: Overtaking Decision — Rule Engine (Day 11)
+
+No finite state machine or hysteresis is included yet (Day 12). All functions in
+`src/sova/m4_decision/{reasons,confidence,risk,rules}.py` are pure and
+side-effect free.
+
+### M4 math (truck's frame of reference)
+
+Work in the truck's frame of reference moving forward at speed `v_ego`. A
+following passenger car of length `L_car` begins behind the truck at following
+gap `g_follow`, changes out into the opposing lane, passes the truck of length
+`L_truck` plus clearance `g_clear`, and merges back ahead of the truck.
+
+- **Relative longitudinal distance to clear** (in the truck's frame):
+
+```text
+L_overtake = L_truck + g_follow + L_car + g_clear
+```
+
+- **Overtaking duration** (`compute_t_total`):
+
+```text
+T_total = (truck_length_m + follow_gap_m + car_length_m + clear_gap_m)
+          / delta_v_mps + lane_change_time_s
+```
+
+  **Important assumption:** `delta_v_mps` is an **ASSUMED** speed advantage of
+  the following car over the heavy vehicle (`v_car - v_truck`), **not** a
+  measured quantity. `lane_change_time_s` accounts for lateral transition time.
+
+- **Required clear opposing distance** (`compute_d_required`):
+
+  While the following car occupies the opposing lane for duration `T_total`, an
+  oncoming vehicle closes on the truck at `v_close` (m/s), travelling
+  `v_close * T_total` toward the truck. Adding final clearance `g_clear` and
+  safety buffer `d_margin_m`:
+
+```text
+d_required(v_close) = v_close * T_total + clear_gap_m + d_margin_m
+```
+
+- **Closing speed (`v_close`)**:
+  - Per oncoming-lane obstacle (`effective_closing_speed`):
+    `v_close_eff = max(max(0, -v_rel_mps), v_ego)` (recall SOVA sign
+    convention: `v_rel_mps < 0` means closing). If a measured closing speed is
+    smaller than our own ego speed, the measurement is treated as erroneous and
+    floored conservatively at `v_ego`.
+  - When no oncoming-lane obstacle is visible (`assumed_closing_speed`):
+    `v_close_assumed = v_ego + assumed_oncoming_kmh / 3.6`, evaluated against
+    `d_available = config.m4.perception_range_m`.
+
+- **Default example** (`configs/default.yaml`, placeholder
+  `perception_range_m = 100 m`, `truck_length_m = 12 m`, `delta_v_mps = 8 m/s`):
+  `T_total = (12 + 8 + 4.5 + 8) / 8 + 2 = 6.0625 s`. At `v_ego = 30 km/h`
+  (`8.33 m/s`) and `assumed_oncoming_kmh = 60 km/h` (`16.67 m/s`),
+  `v_close_assumed = 25.0 m/s` and `d_required = 179.56 m > 100 m`, so clear
+  roads honestly return `UNCERTAIN` (`RANGE_INSUFFICIENT`) until perception
+  range is measured on Day 17 and/or low-speed staged tests are run.
+
+### Continuous Risk Score (`src/sova/m4_decision/risk.py`)
+
+For display and logging only (the decision uses the rule tiers below):
+
+```text
+r_dist = d_required / d_available
+r_ttc  = T_total / ttc_s
+r_lead = min_return_gap_m / lead_dist_m
+r_max  = max(r_dist, r_ttc, r_lead)
+risk   = r_max / (1.0 + r_max)          # [0, 1], r=1 -> 0.5, +inf -> 1.0
+```
+
+### Overall Confidence (`src/sova/m4_decision/confidence.py`)
+
+Weakest-link (`min`) over normalized `[0, 1]` factors so any single failing or
+degraded input directly lowers overall confidence (zero extra magic weights):
+
+```text
+c_modules = 1.0 if (m1_ok and m2_ok and m3.ok) else 0.0
+c_calib   = 1.0 if m3.calib_ok else 0.0
+c_ego     = 1.0 if ego_speed valid, finite, non-negative, and not stale else 0.0
+c_fresh   = 1.0 if now_t is None or 0 <= (now_t - m3.t) <= stale_s else 0.0
+c_image   = clip(m3.image_quality, 0, 1)
+c_lane    = clip(lane_conf, 0, 1) if (m2_ok and not lane_synthetic and lane_conf is not None) else 0.0
+c_est     = min(est_conf of relevant vehicles), or 1.0 if none present
+
+confidence = min(c_modules, c_calib, c_ego, c_fresh, c_image, c_lane, c_est)
+```
+
+### Safety-First Rule Priority Order (`evaluate_rules` in `rules.py`)
+
+1. **Tier 1 (`UNCERTAIN`)**: any module `ok=False` (`MODULE_FAILED`), input
+   older than `m4.stale_s` (`STALE_INPUT`), `not m3.calib_ok` (`CALIB_INVALID`),
+   or invalid/stale ego speed (`EGO_SPEED_INVALID`). Confirmed hazard reasons
+   are still appended for explainability.
+2. **Tier 2 (`UNSAFE`)**: any hazard supported by a confirmed track
+   (`hits >= m3.min_track_hits`): oncoming distance `< d_required`
+   (`ONCOMING_TOO_CLOSE`), valid `TTC < k_ttc_safety * T_total`
+   (`TTC_TOO_SHORT`), or any active `EGO_AHEAD` vehicle closer than
+   `min_return_gap_m` (`LEAD_TOO_CLOSE`). Fires even at low lane/overall
+   confidence (a false RED is acceptable; a false GREEN is not).
+3. **Tier 3 (`UNCERTAIN`)**: `recent_oncoming_lost` or lost oncoming track
+   (`OPPOSITE_LOST_RECENTLY`), missing/synthetic/`< lane_conf_min` lane
+   (`LANE_UNRELIABLE`), unconfirmed hazard (`UNCONFIRMED_HAZARD`), missing
+   distance or unresolved direction on any oncoming or `EGO_AHEAD` vehicle
+   (`UNRESOLVED_OBSTACLE`), `confidence < conf_min` (`LOW_CONFIDENCE`), or
+   `d_required > perception_range_m` (`RANGE_INSUFFICIENT`).
+4. **Tier 4 (`SAFE`)**: `CLEAR` — recommendation only, never a guarantee.
+
+Active `OPPOSITE` vehicles with `direction` in `{ONCOMING, STATIONARY, UNKNOWN}`
+are evaluated as opposing-lane obstacles (`SAME_DIR` receding traffic is
+excluded). Every active `EGO_AHEAD` vehicle is checked so an unresolved vehicle
+(`dist_m=None`) cannot hide behind a farther vehicle with a known distance.
