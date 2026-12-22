@@ -174,33 +174,52 @@ def fit_boundary_ransac(
 
     generator = rng if rng is not None else np.random.default_rng(0)
     n_pts = pts.shape[0]
-    inlier_thresh = float(geo.ransac_inlier_px)
+    # Scale pixel tolerances with frame width so 1080p and 4K behave like 720p
+    # (hardcoded 8 px dropped clean 7-8 px RMSE lanes on 1920x1080 road1 f=528!).
+    scale_w = float(img_width) / 1280.0
+    inlier_thresh = max(float(geo.ransac_inlier_px), float(geo.ransac_inlier_px) * scale_w)
+    max_res_px = max(float(geo.max_raw_residual_px), float(geo.max_raw_residual_px) * scale_w)
     min_inliers = max(3, int(math.ceil(float(geo.ransac_min_inlier_frac) * float(n_pts))))
 
     best_inliers: np.ndarray | None = None
     best_count = 0
     best_residual = math.inf
 
-    # Evaluate deterministic RANSAC trials (plus direct fit fallback when exact).
-    for _ in range(int(geo.ransac_iters)):
-        sample_idx = generator.choice(n_pts, size=3, replace=False)
-        sample_y = ys[sample_idx]
-        if float(np.std(sample_y)) < 1e-6:
-            continue
-        poly_try = _fit_quadratic_normalized(sample_y, xs[sample_idx])
-        if poly_try is None:
-            continue
-        pred_x = np.polyval(poly_try, ys)
-        errs = np.abs(xs - pred_x)
-        inliers = errs <= inlier_thresh
-        count = int(np.sum(inliers))
-        if count == 0:
-            continue
-        mean_err = float(np.mean(errs[inliers]))
-        if count > best_count or (count == best_count and mean_err < best_residual):
-            best_count = count
-            best_inliers = inliers
-            best_residual = mean_err
+    # Fast deterministic path: try direct quadratic fit first (never misses clean curves
+    # due to unlucky 3-point RANSAC sampling).
+    direct_poly = _fit_quadratic_normalized(ys, xs)
+    if direct_poly is not None:
+        direct_errs = np.abs(xs - np.polyval(direct_poly, ys))
+        direct_inliers = direct_errs <= inlier_thresh
+        direct_count = int(np.sum(direct_inliers))
+        if direct_count >= min_inliers:
+            direct_mean = float(np.mean(direct_errs[direct_inliers]))
+            if direct_mean <= max_res_px:
+                best_inliers = direct_inliers
+                best_count = direct_count
+                best_residual = direct_mean
+
+    # Fall back to deterministic RANSAC when direct fit is perturbed by outliers.
+    if best_inliers is None:
+        for _ in range(int(geo.ransac_iters)):
+            sample_idx = generator.choice(n_pts, size=3, replace=False)
+            sample_y = ys[sample_idx]
+            if float(np.std(sample_y)) < 1e-6:
+                continue
+            poly_try = _fit_quadratic_normalized(sample_y, xs[sample_idx])
+            if poly_try is None:
+                continue
+            pred_x = np.polyval(poly_try, ys)
+            errs = np.abs(xs - pred_x)
+            inliers = errs <= inlier_thresh
+            count = int(np.sum(inliers))
+            if count == 0:
+                continue
+            mean_err = float(np.mean(errs[inliers]))
+            if count > best_count or (count == best_count and mean_err < best_residual):
+                best_count = count
+                best_inliers = inliers
+                best_residual = mean_err
 
     if best_inliers is None or best_count < min_inliers:
         return None
@@ -213,7 +232,7 @@ def fit_boundary_ransac(
     inlier_xs = xs[best_inliers]
     residuals = np.abs(inlier_xs - np.polyval(poly_refit, inlier_ys))
     mean_residual = float(np.mean(residuals))
-    if mean_residual > float(geo.max_raw_residual_px):
+    if mean_residual > max_res_px:
         return None
 
     y_lo = max(float(np.min(inlier_ys)), float(geo.top_y_frac) * float(img_height - 1))
@@ -262,6 +281,7 @@ def fit_boundary_ransac(
 def _suppress_duplicates_and_crossings(
     fitted: list[_FittedBoundary],
     *,
+    img_width: int,
     img_height: int,
     cfg: M2Config,
 ) -> list[_FittedBoundary]:
@@ -270,7 +290,8 @@ def _suppress_duplicates_and_crossings(
         return list(fitted)
 
     geo = cfg.geometry
-    dup_px = float(geo.dup_merge_px)
+    scale_w = float(img_width) / 1280.0
+    dup_px = max(float(geo.dup_merge_px), float(geo.dup_merge_px) * scale_w)
     cross_top = float(geo.cross_check_top_frac) * float(img_height - 1)
     cross_bot = float(img_height - 1)
 
@@ -399,7 +420,7 @@ def build_regions_with_roles(
 
     geo = cfg.geometry
     ref_y = float(geo.ref_row_frac) * float(img_height - 1)
-    min_width = float(geo.min_region_width_px)
+    min_width = max(float(geo.min_region_width_px), float(geo.min_region_width_px) * (float(img_width) / 1280.0))
 
     raw_regions: list[tuple[np.ndarray, int, int, float, float]] = []
     for i in range(len(boundaries) - 1):
@@ -628,7 +649,9 @@ class LaneStructureEstimator:
             if fb is not None:
                 fitted.append(fb)
 
-        fitted = _suppress_duplicates_and_crossings(fitted, img_height=img_height, cfg=self.cfg)
+        fitted = _suppress_duplicates_and_crossings(
+            fitted, img_width=img_width, img_height=img_height, cfg=self.cfg
+        )
 
         # Case 1: Enough usable boundaries detected.
         if len(fitted) >= 2:

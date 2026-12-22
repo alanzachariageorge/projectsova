@@ -46,6 +46,7 @@ Current day: 7
 - 2026-12-21 - Added `FileSource.skip_to_frame()` and manual wall-clock pacing + `--speed` (default `1.0`) in non-deterministic `m2-demo` so 60 FPS clips play at ~1x real-time speed even on CPU (`--deterministic` still processes every frame sequentially).
 - 2026-12-21 - Benchmarked all 5 M2 methods from `amalh918/SOVA.git` (`docs/M2_REF_BENCHMARK.md`): integrated `DirectROITransform` (`m2.ufld_roi`, default `[0.0..1.0, 0.35..0.71]`), CIE-Lab drivable road-edge fallback (`src/sova/m2_lane/road_edge.py`) with HSV saturation seed guard (`seed_max_mean_sat=55.0`, capped at `max_conf=0.45`), `min_ufld_loc_prob` + sustained-zigzag filtering (`geometry.py`), and `hybrid` strided mode (`m2.hybrid.ufld_stride=3`, `auto` -> `hybrid`, permanent fallback to `classical` on failure). Updated `ref_row_frac` to `0.70` to match the Direct-ROI road band.
 - 2026-12-21 - Added `AsyncUFLDWorker` (single-slot daemon thread) in non-deterministic `m2-demo`, anti-flicker UFLD hold on intermediate stride frames, `cap.grab()` skip threshold raised to `60` frames, and HSV road-surface validation (`is_ego_region_road_like`, `ego_max_mean_sat=65.0`, `ego_max_dark_frac=0.45`) after measuring asphalt `S=39.9–42.4` vs blue-shirt occlusion `S=132.0` (`video2 f=3572`).
+- 2026-12-22 - Side-by-side diff vs `amalh918/SOVA` `m2_lane/processor.py` on `road1.mp4` (`1920x1080`) proved raw UFLD tensors matched (`±0.01`) but our hardcoded `ransac_inlier_px=8.0` and random 3-pt RANSAC dropped clean 1080p lanes (`road1 f=528` `slot 1 res=8.2 px`, `slot 3 res=7.2 px`), and `ego_max_mean_sat=65.0` dropped `f=528` (`S=66.6`). Fixed by scaling pixel tolerances with `img_width / 1280.0`, adding a direct quadratic fit fast-path before RANSAC, setting `ufld_roi` to `0.32..0.68` (matching `ref_sova` above the hood) and `ref_row_frac=0.67`, and raising `ego_max_mean_sat` to `85.0` (still rejects `video2 f=3572` blue shirt `S=132.0`).
 
 ## Parameters changed from configs/default.yaml (value - evidence)
 
@@ -56,7 +57,16 @@ Current day: 7
   - `FileSource (synthetic 720p)` 1280x720 (150 frames, container fps=30.00): 422.7 FPS, mean=2.34 ms, p50=2.04 ms, p95=4.03 ms, drops=0.
   - Camera index 0: not detected / failed to open (skipped).
 - Replay CLI smoke check (`video1.mp4`, deterministic, 30 frames): avg FPS=831.8, read mean=1.36 ms, p50=0.94 ms, p95=2.97 ms.
-- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `128 passed in 16.33s`.
+- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `128 passed in 10.99s`.
+- Day 7 `road1.mp4` (`1920x1080`) verification after resolution-scaling + direct-quad-fit + ROI `0.32..0.68` + `ego_max_mean_sat=85.0` (`logs/road1_final_check/`):
+  - `f=300`: `synth=False b=2 regs=1 ego=0 conf=0.811`
+  - `f=528`: `synth=False b=3 regs=2 ego=0 conf=0.856` (`EGO` green + `OPPOSITE` red)
+  - `f=600`: `synth=False b=3 regs=2 ego=1 conf=0.861` (`ADJACENT_SAME` blue + `EGO` green)
+  - `f=750`: `synth=False b=3 regs=2 ego=1 conf=0.871` (`ADJACENT_SAME` blue + `EGO` green)
+  - `f=900`: `synth=False b=2 regs=1 ego=0 conf=0.712`
+  - `f=100, 480`: honest `synth=True conf=0.200` (rejected zigzag/single-lane frames).
+  - `video2 f=3572` (blue shirt): still rejected (`synth=True conf=0.075`).
+- Day 7 `m2-demo` async `road1.mp4` (`--backend auto --max-frames 60 --speed 1.0`): `avg_fps=24.02`, `m2_total mean=41.62ms p50=37.00ms p95=65.91ms`, `playback=0.87x`.
 - Day 7 async `m2-demo` + surface-validation checks (CPU, OpenCV 5.1.0, `torch 2.16.0+cpu`):
   - `video5.mp4` (`--backend auto --max-frames 60 --speed 1.0`): `backend=hybrid async=True fallback=False avg_fps=34.16 playback=0.91x real_lanes=18.3% mean_conf=0.161`, `m2_total mean=29.27ms p50=23.68ms p95=41.78ms` (down from `p95=526.26ms` synchronous!).
   - `GOOD video5 f=846`: `synth=False bounds=2 ego=0 conf=0.801`.

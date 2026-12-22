@@ -36,8 +36,8 @@ m2:
     enabled: true
     x1_frac: 0.0
     x2_frac: 1.0
-    top_y_frac: 0.35
-    bottom_y_frac: 0.71
+    top_y_frac: 0.32
+    bottom_y_frac: 0.68
   road_edge:
     enabled: true
     proc_width: 320
@@ -59,20 +59,20 @@ m2:
     min_points: 5
     min_y_span_frac: 0.10
     resample_points: 20
-    ref_row_frac: 0.70
-    top_y_frac: 0.35
+    ref_row_frac: 0.67
+    top_y_frac: 0.32
     bottom_y_frac: 1.0
     ransac_iters: 40
-    ransac_inlier_px: 8.0
-    ransac_min_inlier_frac: 0.70
-    max_raw_residual_px: 18.0
+    ransac_inlier_px: 12.0
+    ransac_min_inlier_frac: 0.65
+    max_raw_residual_px: 24.0
     min_abs_slope: 0.22
     max_chord_dev_frac: 0.08
     min_ufld_loc_prob: 0.08
     max_zigzag_flips: 2
     dup_merge_px: 60.0
     cross_check_top_frac: 0.50
-    ego_max_mean_sat: 65.0
+    ego_max_mean_sat: 85.0
     ego_max_dark_frac: 0.45
     ema_alpha: 0.35
     scene_change_px: 120.0

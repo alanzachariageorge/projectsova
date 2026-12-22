@@ -51,3 +51,7 @@
    - `video3 f=8994`: `hybrid:ufld synth=False bounds=2 ego=0 conf=0.771` (clean left edge + centre line).
    - `video2 f=3572`: **rejected** after adding `is_ego_region_road_like()` (`synth=True conf=0.075`; blue-shirt interior measured `S_mean=132.0` vs asphalt `39.9–42.4`).
    - `m2-demo --backend auto --max-frames 60 --speed 1.0` (`video5`, `async=True`): **`avg_fps=34.16`, `mean=29.27 ms`, `p50=23.68 ms`, `p95=41.78 ms`, `playback=0.91x`** (eliminated the `p95=526.26 ms` synchronous stall).
+6. **2026-12-22 `road1.mp4` (1920×1080) side-by-side root-cause fix (`logs/diff_ref_vs_ours/`, `logs/road1_final_check/`):**
+   - Raw UFLD decoding matched `amalh918/SOVA` `m2_lane/processor.py` within `±0.01` exist/loc probability on identical ROIs.
+   - Root cause of dropped clean lanes on 1080p `road1.mp4` (`f=528`, `slot 1 res=8.2 px`, `slot 3 res=7.2 px`) and 4K `road2.mp4`: hardcoded `ransac_inlier_px=8.0` (not width-scaled) + random 3-point RANSAC + `ego_max_mean_sat=65.0` rejecting wet/muddy shoulder (`S=66.6`).
+   - After scaling tolerances by `img_width / 1280.0`, adding a direct quadratic fit fast-path before RANSAC, setting `ufld_roi` to `0.32..0.68`, and raising `ego_max_mean_sat=85.0`: `road1` hit **`f=300 (0.811)`, `f=528 (b=3, 0.856)`, `f=600 (b=3, 0.861)`, `f=750 (b=3, 0.871)`, `f=900 (0.712)`**, while `video2 f=3572` blue shirt stayed rejected (`synth=True, 0.075`).
