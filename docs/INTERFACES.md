@@ -247,7 +247,7 @@ Rules:
       conf_min: 0.6
       stale_s: 0.3
       fsm: {n_to_unsafe: 2, n_to_safe: 8, min_dwell_unsafe_s: 1.0, min_dwell_safe_s: 0.5,
-            enter_safe_ratio: 1.15, stay_safe_ratio: 1.0}
+            enter_safe_ratio: 1.15, stay_safe_ratio: 1.0, max_flicker_per_min: 12.0}
     m5:
       transport: serial           # serial | loopback | none
       port: auto
@@ -267,3 +267,4 @@ Rules:
 - 2026-12-22 (Day 9, tag `day09`): No changes to v1 enums, data types, or UART protocol. Added `m3.{dist_consistency_tol,size_prior_rel_sigma,bbox_width_sigma_px,edge_margin_px,inconsistent_conf_scale,lane_fallback_conf_scale,off_road_half_width_lanes,direction_window_frames,direction_min_span_s,direction_bbox_growth_eps}` to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Implemented `src/sova/m3_spatial/{association,distance,direction,overlay}.py` and `tools/m3_preview.py`; `dist_filtered_m`, `v_rel_mps`, and `ttc_s` stay `None` (`ttc_valid=False`) until Day 10.
 - 2026-12-22 (Day 10, tag `day10`): No changes to v1 enums, data types, or UART protocol. Added `m3.kf.{init_vel_sigma_mps,reset_lost_frames,reset_jump_m,reset_max_rejects}`, `m3.{motion_fd_window_s,occlusion_iou_thresh}`, `m3.confidence.*`, and `m3.ego_speed.{file_path,serial_port,serial_baud}` to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Implemented `src/sova/m3_spatial/{kalman,motion,ego_speed,module}.py` (`SpatialEstimation.process() -> M3Output`); CLI `m3-demo` is active. `M3Output.image_quality` stays `1.0` until Day 18.
 - 2026-12-22 (Day 11, tag `day11`): No changes to v1 enums, data types, UART protocol, or default config keys. Implemented pure M4 rule engine (`src/sova/m4_decision/{reasons,confidence,risk,rules}.py`), 40-case scenario table (`tests/scenarios/m4_cases.yaml`), and `tests/test_m4_rules.py` (incl. 10,000-sample randomized safety property test). No FSM/hysteresis yet (Day 12).
+- 2026-12-22 (Day 12, tag `day12`): No changes to v1 enums, data types, or UART protocol. Added `m4.fsm.max_flicker_per_min: 12.0` to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Finished M4 with `OvertakingFSM`, `Watchdog`, `safe_stage` (`src/sova/m4_decision/{fsm,watchdog,module}.py`, `OvertakingDecision.process() -> M4Output`), synthetic 15 FPS scenario simulator (`src/sova/sim/scenario_gen.py`), 9 YAML scenarios in `tests/scenarios/`, and CLI `sim-run`.

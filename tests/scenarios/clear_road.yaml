@@ -1,0 +1,17 @@
+name: clear_road
+description: Steady clear road with low staged ego speed and expanded perception range.
+duration_s: 15.0
+fps: 15.0
+seed: 101
+ego_speed_mps: 5.0
+steady: true
+clear_hazard: false
+config_overrides:
+  - "m4.perception_range_m=220.0"
+lane:
+  base_conf: 0.85
+  drops: []
+oncoming: []
+noise:
+  dist_sigma_m: 0.0
+  v_rel_sigma_mps: 0.0

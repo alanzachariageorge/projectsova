@@ -1,0 +1,24 @@
+name: oncoming_curve_appear
+description: Clear road for 3 s, then an oncoming car suddenly appears from behind a curve at 95 m.
+duration_s: 10.0
+fps: 15.0
+seed: 103
+ego_speed_mps: 5.0
+steady: false
+clear_hazard: true
+config_overrides:
+  - "m4.perception_range_m=220.0"
+lane:
+  base_conf: 0.85
+oncoming:
+  - track_id: 2
+    cls_name: car
+    appear_s: 3.0
+    d_start_m: 95.0
+    speed_mps: 12.0
+    d_min_m: 5.0
+    lateral_m: 3.0
+    est_conf: 0.86
+noise:
+  dist_sigma_m: 1.0
+  v_rel_sigma_mps: 0.4

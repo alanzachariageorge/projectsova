@@ -206,6 +206,7 @@ m4:
     min_dwell_safe_s: 0.5
     enter_safe_ratio: 1.15
     stay_safe_ratio: 1.0
+    max_flicker_per_min: 12.0
 
 m5:
   transport: serial           # serial | loopback | none

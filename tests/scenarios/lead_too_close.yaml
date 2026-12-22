@@ -1,0 +1,28 @@
+name: lead_too_close
+description: Ego-lane lead truck closes below min_return_gap_m (25 m) then pulls ahead again.
+duration_s: 12.0
+fps: 15.0
+seed: 105
+ego_speed_mps: 5.0
+steady: false
+clear_hazard: true
+config_overrides:
+  - "m4.perception_range_m=220.0"
+lane:
+  base_conf: 0.85
+lead_vehicle:
+  track_id: 10
+  cls_name: truck
+  appear_s: 0.0
+  lateral_m: 0.0
+  est_conf: 0.90
+  profile:
+    - {t_s: 0.0, dist_m: 45.0}
+    - {t_s: 2.5, dist_m: 42.0}
+    - {t_s: 4.0, dist_m: 15.0}
+    - {t_s: 7.0, dist_m: 15.0}
+    - {t_s: 9.0, dist_m: 45.0}
+    - {t_s: 12.0, dist_m: 48.0}
+noise:
+  dist_sigma_m: 0.5
+  v_rel_sigma_mps: 0.1

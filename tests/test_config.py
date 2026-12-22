@@ -82,6 +82,7 @@ def test_load_default_config_matches_interfaces() -> None:
     assert cfg.m4.fsm.n_to_safe == 8
     assert cfg.m4.fsm.enter_safe_ratio == pytest.approx(1.15)
     assert cfg.m4.fsm.stay_safe_ratio == pytest.approx(1.0)
+    assert cfg.m4.fsm.max_flicker_per_min == pytest.approx(12.0)
     assert cfg.m5.transport == "serial"
     assert cfg.m5.baud == 115200
     assert cfg.m5.heartbeat_hz == pytest.approx(10.0)

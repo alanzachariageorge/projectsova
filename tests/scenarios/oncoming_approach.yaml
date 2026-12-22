@@ -1,0 +1,24 @@
+name: oncoming_approach
+description: Oncoming car approaches from 210 m to 30 m; transitions UNCERTAIN -> SAFE -> UNSAFE.
+duration_s: 14.0
+fps: 15.0
+seed: 102
+ego_speed_mps: 5.0
+steady: false
+clear_hazard: true
+config_overrides:
+  - "m4.perception_range_m=220.0"
+lane:
+  base_conf: 0.85
+oncoming:
+  - track_id: 1
+    cls_name: car
+    appear_s: 0.0
+    d_start_m: 210.0
+    speed_mps: 10.0
+    d_min_m: 5.0
+    lateral_m: 3.0
+    est_conf: 0.88
+noise:
+  dist_sigma_m: 1.0
+  v_rel_sigma_mps: 0.3

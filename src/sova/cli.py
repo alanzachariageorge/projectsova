@@ -7,7 +7,6 @@ import sys
 from typing import Sequence
 
 STUB_COMMANDS: dict[str, int] = {
-    "sim-run": 12,
     "run": 13,
     "hw-test": 14,
     "eval": 16,
@@ -262,6 +261,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional path to save the last rendered frame as PNG",
     )
 
+    sim = subparsers.add_parser(
+        "sim-run", help="Run M4 decision chain on a scripted YAML scenario (no video)"
+    )
+    sim.add_argument("scenario", help="Path to scenario YAML file")
+    sim.add_argument("--plot", action="store_true", help="Save timeline plot to docs/figures/sim/")
+    sim.add_argument(
+        "--out-dir",
+        default="docs/figures/sim",
+        help="Output directory for --plot (default: docs/figures/sim)",
+    )
+
     for cmd, day in STUB_COMMANDS.items():
         subparsers.add_parser(cmd, help=f"Not implemented yet (Day {day})")
 
@@ -457,6 +467,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             speed=args.speed,
             max_frames=args.max_frames,
             save_screenshot=args.save_screenshot,
+        )
+
+    if args.command == "sim-run":
+        from sova.sim.scenario_gen import sim_run_command
+
+        return sim_run_command(
+            scenario_path=args.scenario,
+            cfg=cfg,
+            plot=args.plot,
+            out_dir=args.out_dir,
+            extra_overrides=tuple(args.overrides),
         )
 
     parser.print_help()

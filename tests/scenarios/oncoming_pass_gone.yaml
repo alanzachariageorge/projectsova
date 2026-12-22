@@ -1,0 +1,27 @@
+name: oncoming_pass_gone
+description: Oncoming car closes from 80 m, passes at 4 s (triggering recent-loss uncertainty), then road clears.
+duration_s: 12.0
+fps: 15.0
+seed: 104
+ego_speed_mps: 5.0
+steady: false
+clear_hazard: true
+config_overrides:
+  - "m4.perception_range_m=220.0"
+lane:
+  base_conf: 0.85
+oncoming:
+  - track_id: 3
+    cls_name: car
+    appear_s: 0.0
+    disappear_s: 4.0
+    d_start_m: 80.0
+    speed_mps: 10.0
+    d_min_m: 2.0
+    lateral_m: 3.0
+    est_conf: 0.88
+    track_loss_intervals:
+      - {start_s: 3.8, end_s: 4.0}
+noise:
+  dist_sigma_m: 0.8
+  v_rel_sigma_mps: 0.2

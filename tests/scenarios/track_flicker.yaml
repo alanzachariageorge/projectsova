@@ -1,0 +1,29 @@
+name: track_flicker
+description: Oncoming vehicle near hazard boundary with repeated short track-loss dropouts.
+duration_s: 12.0
+fps: 15.0
+seed: 107
+ego_speed_mps: 5.0
+steady: false
+clear_hazard: true
+config_overrides:
+  - "m4.perception_range_m=220.0"
+lane:
+  base_conf: 0.85
+oncoming:
+  - track_id: 4
+    cls_name: car
+    appear_s: 0.0
+    d_start_m: 115.0
+    speed_mps: 5.0
+    d_min_m: 15.0
+    lateral_m: 3.0
+    est_conf: 0.85
+    track_loss_intervals:
+      - {start_s: 1.0, end_s: 1.4}
+      - {start_s: 2.5, end_s: 2.9}
+      - {start_s: 4.5, end_s: 5.0}
+      - {start_s: 6.8, end_s: 7.2}
+noise:
+  dist_sigma_m: 2.0
+  v_rel_sigma_mps: 0.5

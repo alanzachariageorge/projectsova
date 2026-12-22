@@ -1,6 +1,6 @@
 # SOVA project state
 Last updated: 2026-12-22
-Current day: 11
+Current day: 12
 
 ## Day log
 | Day | Scope | Status | Tag | Notes |
@@ -16,7 +16,7 @@ Current day: 11
 | 9 | M3 association + fused distance | done | day09 | `association.py`, `distance.py`, `direction.py`, `overlay.py`, `tools/m3_preview.py`; 153 tests pass |
 | 10 | M3 Kalman, v_rel, TTC, ego speed | done | day10 | `kalman.py`, `motion.py`, `ego_speed.py`, `module.py`, `m3-demo` CLI; 160 tests pass |
 | 11 | M4 rule engine | done | day11 | `reasons.py`, `confidence.py`, `risk.py`, `rules.py`, 40 YAML cases, 10k-sample randomized safety test; 206 tests pass |
-| 12 | M4 FSM, watchdog, simulator | todo | | |
+| 12 | M4 FSM, watchdog, simulator | done | day12 | `fsm.py`, `watchdog.py`, `module.py`, `sim/scenario_gen.py`, 9 scenarios, `sim-run` CLI + timeline plot; 224 tests pass |
 | 13 | Full pipeline integration | todo | | |
 | 14 | ESP32 firmware + wiring | todo | | |
 | 15 | Hardware-in-the-loop, latency | todo | | |
@@ -53,6 +53,9 @@ Current day: 11
 - 2026-12-22 - Fixed choppy/stalled 1x playback in `m3-demo` on 55.75 FPS `video1.mp4` by switching non-deterministic file playback to `FileSource.skip_to_frame()` wall-clock pacing (matching Day 7 `m2-demo`), enabling async UFLD in non-deterministic mode, adjusting `start_wall` on pause/resume, and adding `--speed` (default `1.0`). `--deterministic` still processes every frame sequentially.
 - 2026-12-22 - Kept `src/sova/types.py`, `configs/default.yaml`, and `docs/INTERFACES.md` section 5 unchanged for Day 11 (zero new config keys; parameter-free squashed max-ratio `risk` `r / (1 + r)` and weakest-link `min` `confidence`). Passed M1/M2 context (`now_t`, `lane_conf`, `lane_synthetic`, `m1_ok`, `m2_ok`, `confirmed_track_ids`) as optional keyword args on `evaluate_rules()`; missing `lane_conf` fails safe to `UNCERTAIN`. Treated active `OPPOSITE` `{ONCOMING, STATIONARY, UNKNOWN}` vehicles as opposing-lane obstacles.
 - 2026-12-22 - Randomized 10,000-sample safety test in `tests/test_m4_rules.py` caught an edge case where an active `EGO_AHEAD` vehicle with `dist_m=None` could be masked by a second farther `EGO_AHEAD` vehicle with a known distance. Fixed `assess_situation()` / `evaluate_rules()` to inspect all active `EGO_AHEAD` vehicles and include them in `relevant_vehicles`.
+- 2026-12-22 - Added `m4.fsm.max_flicker_per_min` (`12.0`) to `configs/default.yaml`, `src/sova/config.py`, and `docs/INTERFACES.md` section 5 for Day 12 steady-scenario flicker checks; kept `src/sova/types.py` unchanged. Placed `Watchdog` and `safe_stage` in `src/sova/m4_decision/watchdog.py` (re-exported from `sova.m4_decision`) so `src/sova/pipeline/` stays untouched until Day 13.
+- 2026-12-22 - Designed `OvertakingFSM` to leave `SAFE` immediately on frame 1 of raw `UNSAFE` (dropping to `UNCERTAIN`, or `UNSAFE` when `n_to_unsafe==1`) rather than holding GREEN through a hazard frame; `UNSAFE` requires `n_to_unsafe` consecutive raw `UNSAFE` frames and holds for `min_dwell_unsafe_s` (overridden only by watchdog `force_uncertain()`).
+- 2026-12-22 - Day 12 scenarios apply `config_overrides: ["m4.perception_range_m=220.0"]` to exercise `SAFE -> UNSAFE` transitions at staged 5 m/s ego speed (default `perception_range_m=100.0` intentionally keeps clear-road output `UNCERTAIN` until measured on Day 17). Set `steady: false` on `track_flicker.yaml` (deliberate repeated dropout stress test: 35/min transitions, 0 false-GREEN) and added `steady_unsafe.yaml` at 45 m (`d_req=58.3 m`, fixed from initial 70 m which was clear) to verify steady `UNSAFE` flicker (4.00/min).
 
 ## Parameters changed from configs/default.yaml (value - evidence)
 
@@ -63,7 +66,17 @@ Current day: 11
   - `FileSource (synthetic 720p)` 1280x720 (150 frames, container fps=30.00): 422.7 FPS, mean=2.34 ms, p50=2.04 ms, p95=4.03 ms, drops=0.
   - Camera index 0: not detected / failed to open (skipped).
 - Replay CLI smoke check (`video1.mp4`, deterministic, 30 frames): avg FPS=831.8, read mean=1.36 ms, p50=0.94 ms, p95=2.97 ms.
-- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `206 passed in 21.69s` (incl. `tests/test_m4_rules.py`: `46 passed in 1.97s`, 40 YAML cases + 10,000-sample seeded randomized safety test).
+- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `224 passed in 21.26s` (incl. `tests/test_m4_fsm.py`, `tests/test_m4_sim.py` across 9 scenarios, and `tests/test_m4_rules.py` 46 tests).
+- Day 12 `sim-run` (all 9 scripted scenarios at 15 FPS, `m4.perception_range_m=220.0` override; all have `false_green_total=0`, `false_green_after_0.5s=0`, `invalid_safe=0`):
+  - `clear_road.yaml` (225f, 15.0 s, steady): `SAFE=217 UNSAFE=0 UNCERTAIN=8`, `changes=1 (4.00/min)`.
+  - `steady_unsafe.yaml` (225f, 15.0 s, steady, 45 m): `SAFE=0 UNSAFE=224 UNCERTAIN=1`, `changes=1 (4.00/min)`, `hazard_to_red_s=0.067`.
+  - `oncoming_approach.yaml` (210f, 14.0 s, plot saved to `docs/figures/sim/oncoming_approach.png`): `SAFE=64 UNSAFE=134 UNCERTAIN=12`, `changes=3 (12.86/min)`, `hazard_to_red_s=0.133`.
+  - `oncoming_curve_appear.yaml` (150f, 10.0 s): `SAFE=37 UNSAFE=104 UNCERTAIN=9`, `changes=3 (18.00/min)`, `hazard_to_red_s=0.067`.
+  - `oncoming_pass_gone.yaml` (180f, 12.0 s): `SAFE=82 UNSAFE=56 UNCERTAIN=42`, `changes=3 (15.00/min)`, `hazard_to_red_s=0.067`.
+  - `lead_too_close.yaml` (180f, 12.0 s): `SAFE=101 UNSAFE=62 UNCERTAIN=17`, `changes=5 (25.00/min)`, `hazard_to_red_s=0.067`.
+  - `lane_lost.yaml` (180f, 12.0 s): `SAFE=104 UNSAFE=0 UNCERTAIN=76`, `changes=3 (15.00/min)`.
+  - `track_flicker.yaml` (180f, 12.0 s): `SAFE=7 UNSAFE=132 UNCERTAIN=41`, `changes=7 (35.00/min)`, `hazard_to_red_s=0.0`.
+  - `ego_speed_lost.yaml` (180f, 12.0 s): `SAFE=111 UNSAFE=0 UNCERTAIN=69`, `changes=3 (15.00/min)`.
 - Day 10 `m3-demo` headless check (`road1.mp4`, `1920x1080`, `--backend hybrid --deterministic --max-frames 30`, using existing lower-accuracy `source=nominal_hfov` `configs/calibration.yaml`, CPU):
   - `frames=30, vehicle_obs=94, with_ttc=35, oncoming_frames=0, recent_lost_frames=0, avg_fps=5.20`
   - `m3: mean=0.74ms p50=0.71ms p95=1.08ms`
@@ -142,7 +155,7 @@ Current day: 11
 
 ## Next-day first steps
 - Day 8 (human): capture 20+ chessboard photos (9×6 inner corners) into `data/calib/chessboard/`, measure `h_cam_m` and `lateral_offset_m`, record a flat straight road clip with markers at 10–50 m, then run `calibrate intrinsics`, `calibrate extrinsics`, `calibrate validate`, and `calibrate overlay` to replace the nominal-HFOV `configs/calibration.yaml` with a real chessboard calibration.
-- Day 12: M4 FSM, hysteresis, watchdog, and scenario simulator (`fsm.py`, `module.py`, `sim/scenario_gen.py`, 8+ scenarios, `sim-run` CLI). Confirm real `m4.truck_length_m` measurement in `configs/default.yaml`.
+- Day 13: Full pipeline integration (`src/sova/pipeline/orchestrator.py`, parallel M1/M2 threads, `safe_stage`, `python -m sova run`, session JSONL logging, `--profile`), followed by an independent Audit prompt in a fresh conversation. Confirm real `m4.truck_length_m` measurement in `configs/default.yaml`.
 
 ## Command cheat sheet
 python -m sova doctor
@@ -159,6 +172,7 @@ python -m sova calibrate validate --video data/raw/<markers>.mp4 --markers 10,20
 python -m sova calibrate overlay --source data/raw/road1.mp4 --allow-nominal --out docs/figures/calib
 python tools/m3_preview.py --source data/raw/road1.mp4 --show
 python -m sova m3-demo --source data/raw/road1.mp4 --show
+python -m sova sim-run tests/scenarios/oncoming_approach.yaml --plot
 python -m pytest tests/test_m4_rules.py -q
 python tools/m1_stats.py logs/m1_video3.jsonl
 python tools/benchmark_io.py

@@ -1,0 +1,24 @@
+name: steady_unsafe
+description: Steady hazard scenario with noisy oncoming vehicle staying inside d_required.
+duration_s: 15.0
+fps: 15.0
+seed: 109
+ego_speed_mps: 5.0
+steady: true
+clear_hazard: true
+config_overrides:
+  - "m4.perception_range_m=220.0"
+lane:
+  base_conf: 0.85
+oncoming:
+  - track_id: 5
+    cls_name: truck
+    appear_s: 0.0
+    d_start_m: 45.0
+    speed_mps: 0.0
+    d_min_m: 45.0
+    lateral_m: 3.0
+    est_conf: 0.88
+noise:
+  dist_sigma_m: 1.5
+  v_rel_sigma_mps: 0.4

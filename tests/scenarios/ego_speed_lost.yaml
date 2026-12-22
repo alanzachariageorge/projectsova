@@ -1,0 +1,18 @@
+name: ego_speed_lost
+description: Clear road where ego speed sensor drops out between 3 s and 6.5 s.
+duration_s: 12.0
+fps: 15.0
+seed: 108
+ego_speed_mps: 5.0
+steady: false
+clear_hazard: false
+config_overrides:
+  - "m4.perception_range_m=220.0"
+lane:
+  base_conf: 0.85
+ego_speed_dropouts:
+  - {start_s: 3.0, end_s: 6.5}
+oncoming: []
+noise:
+  dist_sigma_m: 0.0
+  v_rel_sigma_mps: 0.0

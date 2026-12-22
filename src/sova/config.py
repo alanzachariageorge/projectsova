@@ -269,6 +269,7 @@ class FsmConfig:
     min_dwell_safe_s: float
     enter_safe_ratio: float
     stay_safe_ratio: float
+    max_flicker_per_min: float
 
 
 @dataclass(frozen=True)
@@ -1154,6 +1155,7 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
             "min_dwell_safe_s",
             "enter_safe_ratio",
             "stay_safe_ratio",
+            "max_flicker_per_min",
         },
         "m4.fsm",
     )
@@ -1170,6 +1172,9 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
         min_dwell_safe_s=_as_float(fsm_d["min_dwell_safe_s"], "m4.fsm.min_dwell_safe_s", min_value=0.0),
         enter_safe_ratio=enter_safe_ratio,
         stay_safe_ratio=stay_safe_ratio,
+        max_flicker_per_min=_as_float(
+            fsm_d["max_flicker_per_min"], "m4.fsm.max_flicker_per_min", gt_zero=True
+        ),
     )
     m4 = M4Config(
         delta_v_mps=_as_float(m4_d["delta_v_mps"], "m4.delta_v_mps", gt_zero=True),
