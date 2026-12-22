@@ -181,6 +181,16 @@ Rules:
       lane_width_m: 3.0
       class_width_m: {car: 1.8, motorcycle: 0.8, bus: 2.5, truck: 2.5}
       pixel_sigma_px: 3.0
+      dist_consistency_tol: 0.35
+      size_prior_rel_sigma: 0.15
+      bbox_width_sigma_px: 2.0
+      edge_margin_px: 2.0
+      inconsistent_conf_scale: 0.5
+      lane_fallback_conf_scale: 0.6
+      off_road_half_width_lanes: 1.5
+      direction_window_frames: 10
+      direction_min_span_s: 0.15
+      direction_bbox_growth_eps: 0.05
       calibration:
         path: configs/calibration.yaml
         nominal_hfov_deg: 65.0
@@ -225,3 +235,4 @@ Rules:
 - 2026-12-21 (Day 6, tag `day06`): No changes to v1 enums, data types, UART protocol, or default config keys. Vendored inference-only UFLD-v2 (`third_party/ufld_v2/`, MIT, commit `c903880678454dfd9b55a63022368db05c00bc6d`); implemented `src/sova/m2_lane/ufld_backend.py` (`UFLDv2Config`, internal `RawLanes`, `to_original_coords`, `to_network_coords`, `pred2coords_raw`, `UFLDv2Backend`, `draw_raw_lanes`, `m2_demo_command`); CLI `m2-demo --backend ufld` is active (classical/auto deferred to Day 7). Added `docs/M2_UFLD_ASSESSMENT.md` and `docs/figures/m2_ufld/`.
 - 2026-12-21 (Day 7, tag `day07`): No changes to v1 enums, data types, or UART protocol. Added `m2.{ufld_roi,road_edge,hybrid,geometry,synthetic,confidence,classical}` keys (incl. `async_max_age_s`, `ego_max_mean_sat`, `ego_max_dark_frac`) to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Finished M2 with non-blocking `AsyncUFLDWorker` in interactive `m2-demo`, anti-flicker hybrid holding, and HSV road-surface validation rejecting coloured/dark occlusions.
 - 2026-12-22 (Day 8, tag `day08`): No changes to v1 enums, data types, or UART protocol. Added `m3.pixel_sigma_px` (`3.0`) and `m3.calibration.{path,nominal_hfov_deg,default_camera_height_m,default_lateral_offset_m,overlay_distances_m}` to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Implemented `CameraModel` + YAML persistence (`src/sova/m3_spatial/calibration.py`), `pixel_to_ground`/`ground_to_pixel`/`distance_uncertainty`/`calibrated_ego_ref_x_bottom` (`src/sova/m3_spatial/ground_plane.py`), `calibrate {intrinsics,extrinsics,validate,overlay}` CLI (`src/sova/m3_spatial/calib_cli.py`), and `ego_ref_provider` wiring from `cli.py` into `LaneUnderstanding` (camera-centre fallback when uncalibrated). Added `docs/CALIBRATION.md`.
+- 2026-12-22 (Day 9, tag `day09`): No changes to v1 enums, data types, or UART protocol. Added `m3.{dist_consistency_tol,size_prior_rel_sigma,bbox_width_sigma_px,edge_margin_px,inconsistent_conf_scale,lane_fallback_conf_scale,off_road_half_width_lanes,direction_window_frames,direction_min_span_s,direction_bbox_growth_eps}` to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Implemented `src/sova/m3_spatial/{association,distance,direction,overlay}.py` and `tools/m3_preview.py`; `dist_filtered_m`, `v_rel_mps`, and `ttc_s` stay `None` (`ttc_valid=False`) until Day 10.

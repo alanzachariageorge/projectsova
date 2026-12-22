@@ -133,6 +133,16 @@ m3:
     bus: 2.5
     truck: 2.5
   pixel_sigma_px: 3.0
+  dist_consistency_tol: 0.35
+  size_prior_rel_sigma: 0.15
+  bbox_width_sigma_px: 2.0
+  edge_margin_px: 2.0
+  inconsistent_conf_scale: 0.5
+  lane_fallback_conf_scale: 0.6
+  off_road_half_width_lanes: 1.5
+  direction_window_frames: 10
+  direction_min_span_s: 0.15
+  direction_bbox_growth_eps: 0.05
   calibration:
     path: configs/calibration.yaml
     nominal_hfov_deg: 65.0

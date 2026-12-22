@@ -42,6 +42,16 @@ def test_load_default_config_matches_interfaces() -> None:
     assert cfg.m3.lane_width_m == pytest.approx(3.0)
     assert cfg.m3.class_width_m["car"] == pytest.approx(1.8)
     assert cfg.m3.pixel_sigma_px == pytest.approx(3.0)
+    assert cfg.m3.dist_consistency_tol == pytest.approx(0.35)
+    assert cfg.m3.size_prior_rel_sigma == pytest.approx(0.15)
+    assert cfg.m3.bbox_width_sigma_px == pytest.approx(2.0)
+    assert cfg.m3.edge_margin_px == pytest.approx(2.0)
+    assert cfg.m3.inconsistent_conf_scale == pytest.approx(0.5)
+    assert cfg.m3.lane_fallback_conf_scale == pytest.approx(0.6)
+    assert cfg.m3.off_road_half_width_lanes == pytest.approx(1.5)
+    assert cfg.m3.direction_window_frames == 10
+    assert cfg.m3.direction_min_span_s == pytest.approx(0.15)
+    assert cfg.m3.direction_bbox_growth_eps == pytest.approx(0.05)
     assert cfg.m3.calibration.path == "configs/calibration.yaml"
     assert cfg.m3.calibration.nominal_hfov_deg == pytest.approx(65.0)
     assert cfg.m3.calibration.default_camera_height_m == pytest.approx(1.5)

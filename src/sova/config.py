@@ -215,6 +215,16 @@ class M3Config:
     lane_width_m: float
     class_width_m: dict[str, float]
     pixel_sigma_px: float
+    dist_consistency_tol: float
+    size_prior_rel_sigma: float
+    bbox_width_sigma_px: float
+    edge_margin_px: float
+    inconsistent_conf_scale: float
+    lane_fallback_conf_scale: float
+    off_road_half_width_lanes: float
+    direction_window_frames: int
+    direction_min_span_s: float
+    direction_bbox_growth_eps: float
     calibration: M3CalibrationConfig
     kf: KalmanConfig
     eps_v_closing_mps: float
@@ -855,6 +865,16 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
             "lane_width_m",
             "class_width_m",
             "pixel_sigma_px",
+            "dist_consistency_tol",
+            "size_prior_rel_sigma",
+            "bbox_width_sigma_px",
+            "edge_margin_px",
+            "inconsistent_conf_scale",
+            "lane_fallback_conf_scale",
+            "off_road_half_width_lanes",
+            "direction_window_frames",
+            "direction_min_span_s",
+            "direction_bbox_growth_eps",
             "calibration",
             "kf",
             "eps_v_closing_mps",
@@ -933,6 +953,36 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
         lane_width_m=_as_float(m3_d["lane_width_m"], "m3.lane_width_m", gt_zero=True),
         class_width_m=class_width_m,
         pixel_sigma_px=_as_float(m3_d["pixel_sigma_px"], "m3.pixel_sigma_px", gt_zero=True),
+        dist_consistency_tol=_as_float(
+            m3_d["dist_consistency_tol"], "m3.dist_consistency_tol", gt_zero=True, max_value=2.0
+        ),
+        size_prior_rel_sigma=_as_float(
+            m3_d["size_prior_rel_sigma"], "m3.size_prior_rel_sigma", gt_zero=True, max_value=1.0
+        ),
+        bbox_width_sigma_px=_as_float(
+            m3_d["bbox_width_sigma_px"], "m3.bbox_width_sigma_px", min_value=0.0
+        ),
+        edge_margin_px=_as_float(
+            m3_d["edge_margin_px"], "m3.edge_margin_px", min_value=0.0
+        ),
+        inconsistent_conf_scale=_as_float(
+            m3_d["inconsistent_conf_scale"], "m3.inconsistent_conf_scale", min_value=0.0, max_value=1.0
+        ),
+        lane_fallback_conf_scale=_as_float(
+            m3_d["lane_fallback_conf_scale"], "m3.lane_fallback_conf_scale", min_value=0.0, max_value=1.0
+        ),
+        off_road_half_width_lanes=_as_float(
+            m3_d["off_road_half_width_lanes"], "m3.off_road_half_width_lanes", min_value=0.5
+        ),
+        direction_window_frames=_as_int(
+            m3_d["direction_window_frames"], "m3.direction_window_frames", min_value=2
+        ),
+        direction_min_span_s=_as_float(
+            m3_d["direction_min_span_s"], "m3.direction_min_span_s", gt_zero=True
+        ),
+        direction_bbox_growth_eps=_as_float(
+            m3_d["direction_bbox_growth_eps"], "m3.direction_bbox_growth_eps", min_value=0.0
+        ),
         calibration=calibration,
         kf=kf,
         eps_v_closing_mps=_as_float(m3_d["eps_v_closing_mps"], "m3.eps_v_closing_mps", min_value=0.0),

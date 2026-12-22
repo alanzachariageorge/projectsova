@@ -186,3 +186,56 @@ the right half of the frame is occluded by a helmet/visor and the bottom-left
 contains a mirror. `ClassicalLaneBackend` locks onto those high-contrast edges,
 so unobstructed recordings are needed before relying on `lane_conf` on real
 roads.
+
+## M3: Spatial and Motion Estimation
+
+### Association, Dual-Cue Distance Fusion, and Direction (Day 9)
+
+- **Lane association (`src/sova/m3_spatial/association.py`)**: tests each track's
+  `bottom_center` against M2 `LaneRegion` polygons via `cv2.pointPolygonTest`
+  when M2 is valid (`ok=True`, `not synthetic`, `lane_conf >= m2.lane_conf_min`).
+  When M2 is unavailable, synthetic, or low-confidence, it falls back to
+  ground-plane lateral bands around `X = 0` using `m3.lane_width_m`,
+  `m3.off_road_half_width_lanes`, and `traffic_side` (flag `'lane_fallback'`).
+  With `traffic_side: left`, `X > lane_width_m / 2` maps to `OPPOSITE`; with
+  `traffic_side: right`, `X < -lane_width_m / 2` maps to `OPPOSITE`. Role
+  transitions per `track_id` require `m3.lane_role_min_frames` consecutive
+  consistent frames (hysteresis).
+- **Dual-cue distance estimation (`src/sova/m3_spatial/distance.py`)**:
+  - **(a) Ground-plane cue**: projects `bottom_center` via Day 8
+    `pixel_to_ground()` and computes first-order `sigma_Z` via
+    `distance_uncertainty(..., m3.pixel_sigma_px)`.
+  - **(b) Size-prior cue**: computes `Z = fx * W_class / w_px` using
+    `m3.class_width_m`. **These class widths are PRIORS, not measured ground
+    truths.** The estimator is disabled whenever the bounding box touches any
+    frame edge within `m3.edge_margin_px` (flag `'box_truncated'`). Uncertainty
+    combines `m3.size_prior_rel_sigma` (default 15%) and pixel-width jitter
+    `m3.bbox_width_sigma_px / w_px` in quadrature.
+- **What "fusion" means here**: this system fuses **two monocular camera
+  cues combined (ground-plane geometry + class-width size prior) and nothing
+  more** — there is no radar, LiDAR, or stereo depth sensor.
+  - Missing calibration, image-size mismatch, or `bottom_center` at/above the
+    horizon strictly returns `dist_m = None` with flag `'no_calibration'`,
+    `'calib_size_mismatch'`, or `'above_horizon'`.
+  - When only the ground-plane cue is valid, it is returned directly.
+  - When both cues are valid and agree within `m3.dist_consistency_tol`
+    (symmetric relative difference `|Z_gp - Z_sz| / ((Z_gp + Z_sz) / 2)`), M3
+    computes their inverse-variance weighted average and combined sigma
+    (`source="fused"`).
+  - When they disagree beyond `m3.dist_consistency_tol`, M3 adds flag
+    `'dist_inconsistent'`, scales confidence by `m3.inconsistent_conf_scale`,
+    and reports the **SMALLER** distance for safety (`source="fused_conservative"`).
+- **Direction classification (`src/sova/m3_spatial/direction.py`)**: uses a
+  rolling window (`m3.direction_window_frames`) of `(t, dist_m, bbox_scale)` to
+  compute the linear distance trend `dd/dt` (negative = closing) and fractional
+  bbox scale growth rate. Requires at least `m3.min_track_hits` observations
+  spanning `m3.direction_min_span_s`, else returns `UNKNOWN`. Lane role separates
+  traffic: a closing vehicle in `EGO_AHEAD` or `ADJACENT_SAME` (a slower vehicle
+  the truck is catching up to) is classified as `SAME_DIR`, **never**
+  `ONCOMING`. Only a closing, non-shrinking vehicle in `OPPOSITE` is classified
+  as `ONCOMING`. Strongly contradictory distance vs bbox-size trends return
+  `UNKNOWN` (`'dir_cue_conflict'`).
+- **Day 9 boundary**: `dist_filtered_m`, `v_rel_mps`, and `ttc_s` are left
+  `None` (`ttc_valid=False`) until Day 10 adds Kalman filtering and TTC.
+  Preliminary `est_conf` scales `track.conf` by `dist_est.conf_scale` and
+  `m3.lane_fallback_conf_scale` (and is `0.0` when `dist_m is None`).
