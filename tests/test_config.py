@@ -30,6 +30,7 @@ def test_load_default_config_matches_interfaces() -> None:
     assert cfg.m2.weights == "models/culane_res18.pth"
     assert cfg.m2.run_every_n == 1
     assert cfg.m2.hold_frames == 10
+    assert cfg.m2.max_age_frames == 15
     assert cfg.m2.lane_conf_min == pytest.approx(0.5)
     assert cfg.m2.geometry.min_points == 5
     assert cfg.m2.geometry.ransac_iters == 40

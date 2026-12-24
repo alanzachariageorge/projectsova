@@ -30,6 +30,7 @@ def test_implemented_commands_not_stubs() -> None:
     assert "calibrate" not in STUB_COMMANDS
     assert "m3-demo" not in STUB_COMMANDS
     assert "sim-run" not in STUB_COMMANDS
+    assert "run" not in STUB_COMMANDS
 
 
 def test_doctor_runs_without_crashing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -38,12 +39,12 @@ def test_doctor_runs_without_crashing(monkeypatch: pytest.MonkeyPatch) -> None:
     assert rc == 0
 
 
-def test_cli_subprocess_run_stub() -> None:
+def test_cli_subprocess_hw_test_stub() -> None:
     proc = subprocess.run(
-        [sys.executable, "-m", "sova", "run"],
+        [sys.executable, "-m", "sova", "hw-test"],
         capture_output=True,
         text=True,
         check=False,
     )
     assert proc.returncode == 2
-    assert proc.stdout.strip() == "not implemented yet (Day 13)"
+    assert proc.stdout.strip() == "not implemented yet (Day 14)"

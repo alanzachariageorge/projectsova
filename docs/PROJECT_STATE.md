@@ -1,6 +1,6 @@
 # SOVA project state
-Last updated: 2026-12-22
-Current day: 12
+Last updated: 2026-12-24
+Current day: 13
 
 ## Day log
 | Day | Scope | Status | Tag | Notes |
@@ -17,7 +17,7 @@ Current day: 12
 | 10 | M3 Kalman, v_rel, TTC, ego speed | done | day10 | `kalman.py`, `motion.py`, `ego_speed.py`, `module.py`, `m3-demo` CLI; 160 tests pass |
 | 11 | M4 rule engine | done | day11 | `reasons.py`, `confidence.py`, `risk.py`, `rules.py`, 40 YAML cases, 10k-sample randomized safety test; 206 tests pass |
 | 12 | M4 FSM, watchdog, simulator | done | day12 | `fsm.py`, `watchdog.py`, `module.py`, `sim/scenario_gen.py`, 9 scenarios, `sim-run` CLI + timeline plot; 224 tests pass |
-| 13 | Full pipeline integration | todo | | |
+| 13 | Full pipeline integration | done | day13 | `orchestrator.py`, parallel M1/M2 threads, `safe_stage`, `run` CLI, session JSONL + annotated video, `--profile`, 234 tests pass |
 | 14 | ESP32 firmware + wiring | todo | | |
 | 15 | Hardware-in-the-loop, latency | todo | | |
 | 16 | Eval framework + annotation | todo | | |
@@ -56,6 +56,8 @@ Current day: 12
 - 2026-12-22 - Added `m4.fsm.max_flicker_per_min` (`12.0`) to `configs/default.yaml`, `src/sova/config.py`, and `docs/INTERFACES.md` section 5 for Day 12 steady-scenario flicker checks; kept `src/sova/types.py` unchanged. Placed `Watchdog` and `safe_stage` in `src/sova/m4_decision/watchdog.py` (re-exported from `sova.m4_decision`) so `src/sova/pipeline/` stays untouched until Day 13.
 - 2026-12-22 - Designed `OvertakingFSM` to leave `SAFE` immediately on frame 1 of raw `UNSAFE` (dropping to `UNCERTAIN`, or `UNSAFE` when `n_to_unsafe==1`) rather than holding GREEN through a hazard frame; `UNSAFE` requires `n_to_unsafe` consecutive raw `UNSAFE` frames and holds for `min_dwell_unsafe_s` (overridden only by watchdog `force_uncertain()`).
 - 2026-12-22 - Day 12 scenarios apply `config_overrides: ["m4.perception_range_m=220.0"]` to exercise `SAFE -> UNSAFE` transitions at staged 5 m/s ego speed (default `perception_range_m=100.0` intentionally keeps clear-road output `UNCERTAIN` until measured on Day 17). Set `steady: false` on `track_flicker.yaml` (deliberate repeated dropout stress test: 35/min transitions, 0 false-GREEN) and added `steady_unsafe.yaml` at 45 m (`d_req=58.3 m`, fixed from initial 70 m which was clear) to verify steady `UNSAFE` flicker (4.00/min).
+- 2026-12-24 - Added `m2.max_age_frames: 15` to `configs/default.yaml`, `src/sova/config.py`, and `docs/INTERFACES.md` section 5 for Day 13 parallel join staleness; kept `src/sova/types.py` unchanged. Used `_flight_cond` bounded blocking in `--deterministic` mode after integration testing caught `_in_flight` eviction on fast synthetic clips (`max_keep=max(4, 2*queue_size)` bounds memory for long clips with zero drops).
+- 2026-12-24 - In `PipelineOrchestrator`, passed `now_t=m3_out.t` in `--deterministic` mode (file timestamps start at `0.0`) and `now_t=m3_out.t + (monotonic - t_capture)` in live mode so `m4.stale_s` tracks real processing age; `DriverOutput` still uses `time.monotonic()` independently for stall fail-safe to `WHITE`. Deferred PyTorch CPU thread contention tuning to Day 18 (per Day 13 scope).
 
 ## Parameters changed from configs/default.yaml (value - evidence)
 
@@ -66,7 +68,12 @@ Current day: 12
   - `FileSource (synthetic 720p)` 1280x720 (150 frames, container fps=30.00): 422.7 FPS, mean=2.34 ms, p50=2.04 ms, p95=4.03 ms, drops=0.
   - Camera index 0: not detected / failed to open (skipped).
 - Replay CLI smoke check (`video1.mp4`, deterministic, 30 frames): avg FPS=831.8, read mean=1.36 ms, p50=0.94 ms, p95=2.97 ms.
-- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `224 passed in 21.26s` (incl. `tests/test_m4_fsm.py`, `tests/test_m4_sim.py` across 9 scenarios, and `tests/test_m4_rules.py` 46 tests).
+- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `234 passed in 35.03s` (incl. `tests/test_pipeline_integration.py` covering deterministic exactness + session JSONL/video, parallel M1/M2 threads, forced exception fail-safe across M1–M4, source stall `GREEN -> WHITE`, M2 hang from frame 0 and after frame 0 past `m2.max_age_frames`, and M1 late/stale drop -> `WHITE`).
+- Day 13 `python -m sova run --source data/raw/road1.mp4 --output virtual --profile` (`1920x1080`, CPU-only i3-1115G4, `configs/calibration.yaml` lower-accuracy `nominal_hfov`, `config_hash=ef4f84a24ad5ac75`, targets `>=10 FPS` and `<300 ms p95`):
+  - **Live/parallel `--backend auto` (`hybrid`, 60 frames captured)**: PyTorch CPU thread contention pushed M1 age to `0.310–0.909 s > m4.stale_s (0.300 s)`. Fail-safe dropped all 60 stale frames (`processed=0`, `m1_late_events=7`, `m2_q_dropped=48`), M5 heartbeat stayed `WHITE` (`sent=31, acks=31, rtt_p95=0.16 ms`). Targets: **NOT MET**.
+  - **Deterministic `--backend auto` (`hybrid`, 30 frames)**: `avg_fps=4.47`, `elapsed=6.71 s`, `SAFE=0 UNSAFE=25 UNCERTAIN=5`, `m1 mean=213.63ms p50=252.52ms p95=348.13ms`, `m2 mean=183.55ms p50=7.72ms p95=599.33ms`, `m3 mean=2.52ms p95=7.30ms`, `m4 mean=0.13ms p95=0.16ms`, `m5_send mean=0.01ms p95=0.01ms`, `e2e mean=832.83ms p50=838.76ms p95=1084.28ms max=1256.29ms`, `M5 sent=81 acks=81 rtt_p95=0.19 ms`. Targets: **NOT MET**.
+  - **Live/parallel `--backend classical` (60 frames captured)**: `processed=24`, `avg_fps=8.93`, `m1_dropped=36`, `m1_late_events=25`, `m2_reused=1`, `m2_stale_fail=1`, `SAFE=0 UNSAFE=10 UNCERTAIN=14`, `m1 mean=100.86ms p95=143.03ms`, `m2 mean=20.80ms p95=29.30ms`, `m3 mean=1.00ms p95=1.34ms`, `m4 mean=0.09ms p95=0.14ms`, `e2e mean=170.30ms p50=165.75ms p95=205.84ms max=236.93ms`, `M5 sent=28 acks=28 rtt_p95=0.15 ms`. FPS: **NOT MET** (`8.93 / >= 10.0`), p95: **PASS** (`205.84 / < 300.0 ms`).
+  - Optimization options for Day 18: reduce `m1.imgsz` (e.g. `480`), increase `m2.run_every_n` / `m2.hybrid.ufld_stride`, export YOLOv8n/UFLD-v2 to ONNX Runtime / OpenVINO, and tune PyTorch CPU intra-op thread counts to avoid YOLOv8n+UFLD contention.
 - Day 12 `sim-run` (all 9 scripted scenarios at 15 FPS, `m4.perception_range_m=220.0` override; all have `false_green_total=0`, `false_green_after_0.5s=0`, `invalid_safe=0`):
   - `clear_road.yaml` (225f, 15.0 s, steady): `SAFE=217 UNSAFE=0 UNCERTAIN=8`, `changes=1 (4.00/min)`.
   - `steady_unsafe.yaml` (225f, 15.0 s, steady, 45 m): `SAFE=0 UNSAFE=224 UNCERTAIN=1`, `changes=1 (4.00/min)`, `hazard_to_red_s=0.067`.
@@ -149,13 +156,15 @@ Current day: 12
 - Day 9 `tools/m3_preview.py --show` interactive OpenCV GUI was not visually verified in this session (ran headless `--deterministic` and inspected saved PNG `logs/m3_day9_road1_preview.png`).
 - Day 9 preview ran against the user's `source=nominal_hfov` `configs/calibration.yaml` (lower accuracy, not chessboard-calibrated); distance accuracy against real ground markers is still unmeasured. Also on `road1.mp4`, YOLOv8n detects the ego vehicle's hood as a vehicle (`#3`), and the divided-highway right lane is labeled `OPPOSITE` under the undivided two-way `traffic_side: left` assumption.
 - Day 10 `m3-demo --show` interactive OpenCV GUI was not visually verified in this session (ran headless `--deterministic` and inspected saved PNG `logs/m3_day10_road1_demo.png`). Real GPS serial hardware (`NMEAEgoSpeed`) was not verified (unit-tested with synthetic NMEA sentences and absent-port guard). Real-road TTC accuracy against ground truth is unmeasured (only synthetic pinhole 150 m @ -15 m/s scenario tested).
+- Day 13 `sova run --output virtual --show` interactive OpenCV GUI windows (HUD + virtual LED) were not visually verified in this session (ran headless `--profile`). Proposed speed targets (`>= 10 FPS`, `< 300 ms p95`) are **NOT MET** with default `auto` (`hybrid`) on this CPU-only i3-1115G4 due to YOLOv8n + UFLD-v2 PyTorch CPU thread contention (live `auto` dropped all frames > `m4.stale_s=0.300 s`, keeping fail-safe `WHITE`; deterministic `auto` ran `4.47 FPS / p95=1084 ms`; live `classical` hit `8.93 FPS / p95=206 ms`). Defer tuning/ONNX/thread pinning to Day 18.
 
 ## BLOCKERS (needs a human)
 - Day 8 real calibration data missing: `data/calib/` contains no 9×6 chessboard photos, camera height/lateral offset measurements, or 10–50 m ground-marker video clip. Real RMS reprojection error and real marker validation errors are **not measured yet** (`configs/calibration.yaml` intentionally not fabricated).
 
 ## Next-day first steps
 - Day 8 (human): capture 20+ chessboard photos (9×6 inner corners) into `data/calib/chessboard/`, measure `h_cam_m` and `lateral_offset_m`, record a flat straight road clip with markers at 10–50 m, then run `calibrate intrinsics`, `calibrate extrinsics`, `calibrate validate`, and `calibrate overlay` to replace the nominal-HFOV `configs/calibration.yaml` with a real chessboard calibration.
-- Day 13: Full pipeline integration (`src/sova/pipeline/orchestrator.py`, parallel M1/M2 threads, `safe_stage`, `python -m sova run`, session JSONL logging, `--profile`), followed by an independent Audit prompt in a fresh conversation. Confirm real `m4.truck_length_m` measurement in `configs/default.yaml`.
+- Day 13 (recommended next): run the Part D **Audit prompt** in a fresh conversation (ideally a different model) against `src/sova` and `firmware/`.
+- Day 14: ESP32 firmware (`firmware/sova_esp32/sova_esp32.ino`), `docs/HARDWARE.md` wiring guide, `SerialTransport` DTR/RTS non-reset open, and `python -m sova hw-test --port auto`. Confirm real `m4.truck_length_m` measurement in `configs/default.yaml`.
 
 ## Command cheat sheet
 python -m sova doctor
@@ -173,6 +182,8 @@ python -m sova calibrate overlay --source data/raw/road1.mp4 --allow-nominal --o
 python tools/m3_preview.py --source data/raw/road1.mp4 --show
 python -m sova m3-demo --source data/raw/road1.mp4 --show
 python -m sova sim-run tests/scenarios/oncoming_approach.yaml --plot
+python -m sova run --source data/raw/road1.mp4 --output virtual --show --profile
+python -m sova run --source data/raw/road1.mp4 --backend classical --output virtual --profile
 python -m pytest tests/test_m4_rules.py -q
 python tools/m1_stats.py logs/m1_video3.jsonl
 python tools/benchmark_io.py

@@ -177,6 +177,7 @@ class M2Config:
     weights: str
     run_every_n: int
     hold_frames: int
+    max_age_frames: int
     lane_conf_min: float
     ufld_roi: M2UfldRoiConfig
     road_edge: M2RoadEdgeConfig
@@ -538,6 +539,7 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
             "weights",
             "run_every_n",
             "hold_frames",
+            "max_age_frames",
             "lane_conf_min",
             "ufld_roi",
             "road_edge",
@@ -875,6 +877,7 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
         weights=_as_str(m2_d["weights"], "m2.weights"),
         run_every_n=_as_int(m2_d["run_every_n"], "m2.run_every_n", min_value=1),
         hold_frames=_as_int(m2_d["hold_frames"], "m2.hold_frames", min_value=0),
+        max_age_frames=_as_int(m2_d["max_age_frames"], "m2.max_age_frames", min_value=0),
         lane_conf_min=_as_float(m2_d["lane_conf_min"], "m2.lane_conf_min", min_value=0.0, max_value=1.0),
         ufld_roi=m2_ufld_roi,
         road_edge=m2_road_edge,

@@ -84,6 +84,7 @@ Rules:
       weights: models/culane_res18.pth
       run_every_n: 1
       hold_frames: 10
+      max_age_frames: 15
       lane_conf_min: 0.5
       ufld_roi:
         enabled: true
@@ -268,3 +269,4 @@ Rules:
 - 2026-12-22 (Day 10, tag `day10`): No changes to v1 enums, data types, or UART protocol. Added `m3.kf.{init_vel_sigma_mps,reset_lost_frames,reset_jump_m,reset_max_rejects}`, `m3.{motion_fd_window_s,occlusion_iou_thresh}`, `m3.confidence.*`, and `m3.ego_speed.{file_path,serial_port,serial_baud}` to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Implemented `src/sova/m3_spatial/{kalman,motion,ego_speed,module}.py` (`SpatialEstimation.process() -> M3Output`); CLI `m3-demo` is active. `M3Output.image_quality` stays `1.0` until Day 18.
 - 2026-12-22 (Day 11, tag `day11`): No changes to v1 enums, data types, UART protocol, or default config keys. Implemented pure M4 rule engine (`src/sova/m4_decision/{reasons,confidence,risk,rules}.py`), 40-case scenario table (`tests/scenarios/m4_cases.yaml`), and `tests/test_m4_rules.py` (incl. 10,000-sample randomized safety property test). No FSM/hysteresis yet (Day 12).
 - 2026-12-22 (Day 12, tag `day12`): No changes to v1 enums, data types, or UART protocol. Added `m4.fsm.max_flicker_per_min: 12.0` to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Finished M4 with `OvertakingFSM`, `Watchdog`, `safe_stage` (`src/sova/m4_decision/{fsm,watchdog,module}.py`, `OvertakingDecision.process() -> M4Output`), synthetic 15 FPS scenario simulator (`src/sova/sim/scenario_gen.py`), 9 YAML scenarios in `tests/scenarios/`, and CLI `sim-run`.
+- 2026-12-24 (Day 13, tag `day13`): No changes to v1 enums, data types, or UART protocol. Added `m2.max_age_frames: 15` to `configs/default.yaml`, `src/sova/config.py`, and section 5 above. Implemented full parallel pipeline orchestrator (`src/sova/pipeline/orchestrator.py`: capture thread, parallel M1/M2 workers, join by `frame_id`, bounded queues, `safe_stage`, M2 reuse/staleness guard, session JSONL + optional annotated video, `--profile` summary); CLI `run` is active. Updated `docs/ARCHITECTURE.md` with the ASCII threading diagram.

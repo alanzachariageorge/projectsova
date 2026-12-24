@@ -421,3 +421,79 @@ Active `OPPOSITE` vehicles with `direction` in `{ONCOMING, STATIONARY, UNKNOWN}`
 are evaluated as opposing-lane obstacles (`SAME_DIR` receding traffic is
 excluded). Every active `EGO_AHEAD` vehicle is checked so an unresolved vehicle
 (`dist_m=None`) cannot hide behind a farther vehicle with a known distance.
+
+## Full Pipeline Orchestration and Threading (Day 13)
+
+`src/sova/pipeline/orchestrator.py` (`PipelineOrchestrator`, CLI
+`python -m sova run`) connects M1 through M5 using bounded queues, parallel
+M1/M2 worker threads, `safe_stage` exception guards, and an independent M5
+heartbeat thread:
+
+```text
+                       +----------------------+
+                       | FrameSource          |
+                       | (cam / stream / file)|
+                       +----------+-----------+
+                                  |
+                                  v
+                       [ Thread: sova-capture ]
+                        reads (FramePacket, t_cap)
+                        registers bounded _in_flight
+                         /                    \
+      _BoundedQueue     /                      \     _BoundedQueue
+      (queue_size,     /                        \    (queue_size,
+       drop-oldest or v                          v    drop-oldest or
+       blocking det) +--------------------+    +--------------------+
+                     | Thread: sova-m1    |    | Thread: sova-m2    |
+                     | safe_stage("m1")   |    | safe_stage("m2")   |
+                     | YOLOv8n + ByteTrack|    | UFLD-v2 / hybrid / |
+                     |                    |    | classical          |
+                     +---------+----------+    +---------+----------+
+                               |                         |
+                     _m1_results (bounded)     _m2_results / _m2_latest
+                               \                         /
+                                +-----------+-----------+
+                                            |
+                                            v
+                             [ Thread: main / coordinator ]
+                              - joins M1 & M2 by frame_id
+                              - deterministic: waits for both (no drops)
+                              - live: drops M1 frames > m4.stale_s;
+                                reuses last M2 with age_frames incremented;
+                                if age_frames > m2.max_age_frames -> ok=False
+                              - safe_stage("m3"): SpatialEstimation
+                              - safe_stage("m4"): OvertakingDecision (FSM)
+                              - m5.send_decision(m4.final)
+                              - EventLogger -> logs/sessions/<ts>/session.jsonl
+                              - optional annotated.mp4 (--record-session)
+                              - optional OpenCV HUD + VirtualLedDisplay
+                                            |
+                                            v
+                             [ Thread: sova-m5-heartbeat ]
+                              (independent @ m5.heartbeat_hz = 10 Hz)
+                              - if decision age > m4.stale_s -> sends W (WHITE)
+                              - writes $SOVA,<seq>,<code>*<CS>\n
+                              - polls $ACK,<seq>,<code>*<CS>\n
+                                            |
+                                            v
+                               UART / Loopback -> ESP32 / ESP32Sim
+                               (500 ms timeout -> WHITE)
+```
+
+**Fail-safe invariants:**
+- M1 and M2 execute concurrently on the same read-only `FramePacket` and never
+  depend on each other.
+- All queues and `_in_flight` maps are strictly bounded (in deterministic mode,
+  `_flight_cond` blocks capture at `max(4, 2 * queue_size)` frames so memory
+  stays bounded even on long clips with zero drops).
+- Every stage (`m1`, `m2`, `m3`, `m4`) is wrapped in `safe_stage`
+  (`src/sova/m4_decision/watchdog.py`), turning any unexpected exception into a
+  logged `ok=False` fallback that M4 converts into `UNCERTAIN` (`WHITE`).
+- Stalled sources, hung M1, or hung M2 (missing or aged past
+  `config.m2.max_age_frames`) cannot produce `GREEN`: M4 outputs `UNCERTAIN`
+  and the independent `sova-m5-heartbeat` thread reverts to `WHITE` within
+  `config.m4.stale_s`.
+- Shutdown (`q`, `Ctrl+C`, or EOF) sets `_stop_event`, closes bounded queues,
+  joins worker threads with bounded `1.5 s` timeouts (daemon threads never block
+  exit if hung), closes M5 (sending final `WHITE`), M3, M2, video writer, and
+  JSONL logger.

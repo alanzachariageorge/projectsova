@@ -7,7 +7,6 @@ import sys
 from typing import Sequence
 
 STUB_COMMANDS: dict[str, int] = {
-    "run": 13,
     "hw-test": 14,
     "eval": 16,
     "faults": 18,
@@ -272,6 +271,47 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output directory for --plot (default: docs/figures/sim)",
     )
 
+    run_p = subparsers.add_parser(
+        "run", help="Run full integrated SOVA pipeline (M1 || M2 -> M3 -> M4 -> M5)"
+    )
+    run_p.add_argument("--source", required=True, help="Camera index, video path, or stream URL")
+    run_p.add_argument(
+        "--output",
+        choices=("virtual", "serial", "none"),
+        default="virtual",
+        help="M5 output backend (default: virtual)",
+    )
+    run_p.add_argument("--show", action="store_true", help="Show HUD and virtual LED windows")
+    run_p.add_argument(
+        "--record-session",
+        action="store_true",
+        help="Save annotated.mp4 alongside session.jsonl in logs/sessions/<timestamp>/",
+    )
+    run_p.add_argument(
+        "--deterministic",
+        action="store_true",
+        help="Process every frame with no dropping (for evaluation/regression)",
+    )
+    run_p.add_argument(
+        "--profile",
+        action="store_true",
+        help="Print per-stage latency table and target check at exit",
+    )
+    run_p.add_argument("--max-frames", type=int, default=None, help="Stop after N frames")
+    run_p.add_argument("--speed", type=float, default=1.0, help="Realtime file speed multiplier")
+    run_p.add_argument(
+        "--backend",
+        choices=("ufld", "classical", "hybrid", "auto"),
+        default=None,
+        help="Optional M2 lane backend override",
+    )
+    run_p.add_argument("--calib", default=None, help="Calibration YAML path override")
+    run_p.add_argument("--port", default=None, help="M5 serial port override")
+    run_p.add_argument("--gps-port", default=None, help="Optional GPS serial port override")
+    run_p.add_argument("--ego-speed-file", default=None, help="Optional CSV ego speed file override")
+    run_p.add_argument("--ego-speed-kmh", type=float, default=None, help="Manual ego speed (km/h)")
+    run_p.add_argument("--session-dir", default=None, help="Custom session output directory")
+
     for cmd, day in STUB_COMMANDS.items():
         subparsers.add_parser(cmd, help=f"Not implemented yet (Day {day})")
 
@@ -478,6 +518,28 @@ def main(argv: Sequence[str] | None = None) -> int:
             plot=args.plot,
             out_dir=args.out_dir,
             extra_overrides=tuple(args.overrides),
+        )
+
+    if args.command == "run":
+        from sova.pipeline.orchestrator import run_command
+
+        return run_command(
+            source_spec=args.source,
+            cfg=cfg,
+            output=args.output,
+            show=args.show,
+            record_session=args.record_session,
+            deterministic=args.deterministic,
+            profile=args.profile,
+            max_frames=args.max_frames,
+            speed=args.speed,
+            backend=args.backend,
+            calib_path=args.calib,
+            port=args.port,
+            gps_port=args.gps_port,
+            ego_speed_file=args.ego_speed_file,
+            ego_speed_kmh=args.ego_speed_kmh,
+            session_dir=args.session_dir,
         )
 
     parser.print_help()

@@ -31,6 +31,7 @@ m2:
   weights: models/culane_res18.pth
   run_every_n: 1
   hold_frames: 10
+  max_age_frames: 15
   lane_conf_min: 0.5
   ufld_roi:
     enabled: true
