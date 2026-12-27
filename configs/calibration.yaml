@@ -1,0 +1,30 @@
+K:
+- - 1506.8981540327907
+  - 0.0
+  - 959.5
+- - 0.0
+  - 1506.8981540327907
+  - 539.5
+- - 0.0
+  - 0.0
+  - 1.0
+dist:
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+image_size:
+- 1920
+- 1080
+h_cam_m: 1.5
+pitch_rad: 0.15571400707465755
+pitch_deg: 8.92175541644812
+roll_rad: 0.0
+lateral_offset_m: 0.0
+horizon_y: 302.93980577600854
+source: nominal_hfov
+rms_reproj_err_px: null
+calibrated_on: '2026-12-22'
+extrinsics_set: true
+notes: Nominal HFOV fallback (lower accuracy; replace with chessboard calibration).
