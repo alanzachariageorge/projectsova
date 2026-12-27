@@ -18,7 +18,7 @@ Current day: 13
 | 11 | M4 rule engine | done | day11 | `reasons.py`, `confidence.py`, `risk.py`, `rules.py`, 40 YAML cases, 10k-sample randomized safety test; 206 tests pass |
 | 12 | M4 FSM, watchdog, simulator | done | day12 | `fsm.py`, `watchdog.py`, `module.py`, `sim/scenario_gen.py`, 9 scenarios, `sim-run` CLI + timeline plot; 224 tests pass |
 | 13 | Full pipeline integration | done | day13 | `orchestrator.py`, parallel M1/M2 threads, `safe_stage`, `run` CLI, session JSONL + annotated video, `--profile`, 234 tests pass |
-| 14 | ESP32 firmware + wiring | todo | | |
+| 14 | ESP32 firmware + wiring | paused (software drafted) | | Firmware/docs/`hw-test`/DTR-RTS non-reset open drafted; hardware & flashing paused by user (`arduino-cli` not installed) |
 | 15 | Hardware-in-the-loop, latency | todo | | |
 | 16 | Eval framework + annotation | todo | | |
 | 17 | Tuning experiments | todo | | |
@@ -59,7 +59,8 @@ Current day: 13
 - 2026-12-24 - Added `m2.max_age_frames: 15` to `configs/default.yaml`, `src/sova/config.py`, and `docs/INTERFACES.md` section 5 for Day 13 parallel join staleness; kept `src/sova/types.py` unchanged. Used `_flight_cond` bounded blocking in `--deterministic` mode after integration testing caught `_in_flight` eviction on fast synthetic clips (`max_keep=max(4, 2*queue_size)` bounds memory for long clips with zero drops).
 - 2026-12-24 - In `PipelineOrchestrator`, passed `now_t=m3_out.t` in `--deterministic` mode (file timestamps start at `0.0`) and `now_t=m3_out.t + (monotonic - t_capture)` in live mode so `m4.stale_s` tracks real processing age; `DriverOutput` still uses `time.monotonic()` independently for stall fail-safe to `WHITE`. Deferred PyTorch CPU thread contention tuning to Day 18 (per Day 13 scope).
 - 2026-12-27 - Diagnosed why `video1.mp4` showed `UNCERTAIN` on all frames (`CALIB_INVALID` against `1920x1080` default calib; `RANGE_INSUFFICIENT` with `d_req=179.56m > perception_range_m=100.0m` at default `30+60 km/h`). Added `road_type: two_lane` (`two_lane | multi_lane`) in config/M2/M3/M4 so divided roads label the adjacent passing lane `ADJACENT_SAME` and M4 checks it (`PASSING_LANE_BLOCKED`), made `EGO_AHEAD` return gap speed-aware (`min_return_gap_m + max(0, -v_rel) * T_total`), added explicit startup/HUD diagnostics (`CALIB MISMATCH`, `d_req/d_avail`, `Top reasons`), and capped PyTorch CPU intra-op threads to `max(1, cpu_count // 2)` in live parallel `auto`/`hybrid`/`ufld`. Safety Rule 1 (`RANGE_INSUFFICIENT -> UNCERTAIN`) was intentionally preserved.
-- 2026-12-27 - Visual inspection of `video1.mp4` `f=656` caught a critical false-GREEN bug: a head-on Tata dump truck sat above the miscalibrated `pitch=0` horizon (`UNKNOWN`, `dist_m=None`, `above_horizon`), and M4 returned `CLEAR`. Fixed `rules.py` to flag any active `LaneRole.UNKNOWN` vehicle with `dist_m=None` as `UNRESOLVED_OBSTACLE -> UNCERTAIN`, aligned `m4.conf_min: 0.5` with `m2.lane_conf_min: 0.5` (removed `[0.50, 0.60)` dead zone), and scaled down the HUD panel on `<1000 px` frames while displaying `raw=` alongside `final=`.
+- 2026-12-27 - Completed read-only Part D audit (`docs/AUDIT_2026-12-27.md`). Started Day 14 software (`docs/HARDWARE.md`, `firmware/sova_esp32/sova_esp32.ino`, `README.md`, `SerialTransport` DTR/RTS non-reset open, `hw-test` CLI), then paused hardware work per user request to prioritize perception & decision accuracy.
+- 2026-12-27 - Applied 4 real accuracy fixes measured on `road1.mp4`: `m1.self_mask` removes ego-hood/handlebar false detections (`w>=0.75, h<=0.48, y2>=0.90`); M3 `association.py` extrapolates vertically out-of-band vehicles via `lateral_m` (`'lane_extrapolated'`); M4 `rules.py` checks `multi_lane` `ADJACENT_SAME` only on the overtaking side and checks `two_lane` `OPPOSITE+SAME_DIR` inside the overtaking corridor; M4 passes speed-aware `d_lead_req` into `compute_risk()`.
 
 ## Parameters changed from configs/default.yaml (value - evidence)
 
@@ -70,7 +71,12 @@ Current day: 13
   - `FileSource (synthetic 720p)` 1280x720 (150 frames, container fps=30.00): 422.7 FPS, mean=2.34 ms, p50=2.04 ms, p95=4.03 ms, drops=0.
   - Camera index 0: not detected / failed to open (skipped).
 - Replay CLI smoke check (`video1.mp4`, deterministic, 30 frames): avg FPS=831.8, read mean=1.36 ms, p50=0.94 ms, p95=2.97 ms.
-- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `239 passed in 53.60s` (incl. `test_unknown_lane_above_horizon_blocks_false_green` regression test for `video1 f=656`).
+- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `246 passed in 27.88s` (incl. `test_self_mask_filters_ego_hood_keeps_real_truck`, `test_m2_vertical_miss_extrapolates_using_lateral_m`, overtaking-side `multi_lane` & `two_lane` `OPPOSITE+SAME_DIR` tests, speed-aware `risk.py` test, and Day 14 software tests).
+- 2026-12-27 `road1.mp4` accuracy benchmark (`80` frames `f=0..948 step 12`, `hybrid`, `multi_lane`, CPU, `configs/calibration.yaml` nominal):
+  - **BEFORE:** `UNKNOWN=167` (`48%`), `EGO_AHEAD=90`, `ADJACENT_SAME=34`, `dist_inconsistent=119`, `box_truncated=56`, `track_lost=144`, `kf_outlier_rejected=14`, `raw={'UNCERTAIN': 65, 'UNSAFE': 15}`.
+  - **AFTER:** **`UNKNOWN=0` (`0%`)**, **`EGO_AHEAD=130`**, **`ADJACENT_SAME=81`**, **`dist_inconsistent=64`** (`-46%`), **`box_truncated=35`** (`-38%`), **`track_lost=108`** (`-25%`), **`kf_outlier_rejected=10`** (`-29%`), `raw={'UNCERTAIN': 62, 'UNSAFE': 18}`, `lane_extrapolated=94`.
+  - Compare `hybrid` vs `classical` on same 80 frames (pre-fix): `hybrid` `synth=0/80, lane_conf=0.812, >=0.5: 78/80` vs `classical` `synth=18/80, lane_conf=0.446, >=0.5: 40/80`.
+- 2026-12-27 `video1.mp4` (`60` deterministic frames, `calib_video1_nominal.yaml`, `ego=14`, `assumed_oncoming=16`, post-`f86c000`): `avg_fps=15.19`, `e2e p95=304.67ms`, `SAFE=15 UNCERTAIN=45 UNSAFE=0` (`CLEAR=50`).
 - 2026-12-27 pipeline verification (CPU i3-1115G4):
   - `video1.mp4` (`848x478 @ 55.75 fps`, `calib_video1_nominal.yaml`, `--backend classical`, `--ego-speed-kmh 18`, `--set m4.assumed_oncoming_kmh=20`, deterministic 40f): `avg_fps=9.71`, `e2e p95=499.99ms`, raw reasons `CLEAR=26, LOW_CONFIDENCE=14, LANE_UNRELIABLE=9` (FSM stayed `UNCERTAIN` because `100/92=1.087 < enter_safe_ratio=1.15`).
   - `video1.mp4` (`--ego-speed-kmh 14`, `--set m4.assumed_oncoming_kmh=16`, deterministic 40f): `avg_fps=10.32`, `e2e p95=427.37ms`, raw reasons `CLEAR=26, LOW_CONFIDENCE=14, LANE_UNRELIABLE=9` (FSM held `UNCERTAIN` because `lane_conf` dipped at `f=32` inside `min_dwell_safe_s=0.5s`).

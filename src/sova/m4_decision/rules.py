@@ -189,12 +189,24 @@ def _is_input_stale(m3: M3Output, cfg: SovaConfig, now_t: float | None) -> bool:
     return age < 0.0 or age > float(cfg.m4.stale_s)
 
 
+def _is_on_overtaking_side(vs: VehicleState, traffic_side: str) -> bool:
+    """Return True if ``vs`` is on the overtaking side (or lateral offset is unknown)."""
+    if vs.lateral_m is None or not math.isfinite(vs.lateral_m):
+        return True
+    if traffic_side == "left":
+        return float(vs.lateral_m) >= 0.0
+    if traffic_side == "right":
+        return float(vs.lateral_m) <= 0.0
+    return True
+
+
 def assess_situation(
     m3: M3Output,
     *,
     road_type: str = "two_lane",
+    traffic_side: str = "left",
 ) -> SituationAssessment:
-    """Collect oncoming-lane obstacles, ego-lane lead vehicles, and (on multi-lane roads) passing-lane vehicles."""
+    """Collect oncoming-lane obstacles, ego-lane lead vehicles, and overtaking-side passing blockers."""
     oncoming_by_id: dict[int, VehicleState] = {}
     lead_candidates: list[VehicleState] = []
     passing_by_id: dict[int, VehicleState] = {}
@@ -208,13 +220,20 @@ def assess_situation(
                 if vs.direction in (Direction.ONCOMING, Direction.UNKNOWN):
                     has_lost_oncoming_track = True
                 return
-            # Include ONCOMING, STATIONARY (stopped obstacle), and UNKNOWN
-            # (unresolved vehicle in opposite lane). Ignore SAME_DIR receding.
             if vs.direction in (Direction.ONCOMING, Direction.STATIONARY, Direction.UNKNOWN):
                 oncoming_by_id[vs.track_id] = vs
+            elif vs.direction == Direction.SAME_DIR:
+                # A same-direction vehicle physically inside the opposing lane (e.g.
+                # another vehicle overtaking ahead) still blocks our overtaking corridor.
+                passing_by_id[vs.track_id] = vs
         elif vs.lane_role == LaneRole.EGO_AHEAD and not is_lost:
             lead_candidates.append(vs)
-        elif road_type == "multi_lane" and vs.lane_role == LaneRole.ADJACENT_SAME and not is_lost:
+        elif (
+            road_type == "multi_lane"
+            and vs.lane_role == LaneRole.ADJACENT_SAME
+            and not is_lost
+            and _is_on_overtaking_side(vs, traffic_side)
+        ):
             passing_by_id[vs.track_id] = vs
 
     for vs in m3.vehicles:
@@ -304,7 +323,7 @@ def evaluate_rules(
     """
     m4_cfg = cfg.m4
     t_total = compute_t_total(m4_cfg)
-    situation = assess_situation(m3, road_type=cfg.road_type)
+    situation = assess_situation(m3, road_type=cfg.road_type, traffic_side=cfg.traffic_side)
 
     ego_ok = _is_ego_speed_valid(m3, cfg)
     ego_mps = float(m3.ego_speed.mps) if ego_ok and m3.ego_speed.mps is not None else None
@@ -409,6 +428,9 @@ def evaluate_rules(
     # if the lead vehicle is slower (v_rel < 0), it closes during T_total,
     # so require min_return_gap_m + (-v_rel) * T_total now.
     lead_dist_m: float | None = None
+    risk_lead_req_m = float(m4_cfg.min_return_gap_m)
+    risk_lead_dist_m: float | None = None
+    max_lead_ratio = -1.0
     for lead_vs in situation.lead_vehicles:
         ld = _vehicle_distance(lead_vs)
         lead_confirmed = _is_track_confirmed(lead_vs, confirmed_track_ids)
@@ -422,12 +444,18 @@ def evaluate_rules(
             else 0.0
         )
         d_lead_req = float(m4_cfg.min_return_gap_m) + lead_close_mps * t_total
+        l_ratio = math.inf if ld <= 0.0 else (d_lead_req / ld)
+        if l_ratio > max_lead_ratio:
+            max_lead_ratio = l_ratio
+            risk_lead_req_m = d_lead_req
+            risk_lead_dist_m = ld
         if ld < d_lead_req:
             (confirmed_hazards if lead_confirmed else unconfirmed_hazards).append(
                 ReasonCode.LEAD_TOO_CLOSE
             )
 
-    # Multi-lane passing-lane check (ADJACENT_SAME on road_type == 'multi_lane').
+    # Passing-lane check (overtaking-side ADJACENT_SAME on multi_lane roads,
+    # and OPPOSITE+SAME_DIR vehicles occupying the opposing lane on two_lane roads).
     overtake_corridor_m = (
         float(m4_cfg.truck_length_m)
         + float(m4_cfg.follow_gap_m)
@@ -445,7 +473,20 @@ def evaluate_rules(
             if (pass_vs.v_rel_mps is not None and math.isfinite(pass_vs.v_rel_mps))
             else 0.0
         )
-        d_pass_req = overtake_corridor_m + pass_close_mps * t_total + float(m4_cfg.d_margin_m)
+        # For a SAME_DIR vehicle in OPPOSITE lane that is already moving away faster
+        # than ego and cleared the overtaking corridor, skip the extra d_margin_m.
+        is_opp_receding = (
+            pass_vs.lane_role == LaneRole.OPPOSITE
+            and pass_vs.direction == Direction.SAME_DIR
+            and pass_vs.v_rel_mps is not None
+            and math.isfinite(pass_vs.v_rel_mps)
+            and float(pass_vs.v_rel_mps) > 0.0
+        )
+        d_pass_req = (
+            overtake_corridor_m
+            if is_opp_receding
+            else (overtake_corridor_m + pass_close_mps * t_total + float(m4_cfg.d_margin_m))
+        )
         pass_ttc_valid = bool(
             pass_vs.ttc_valid
             and pass_vs.ttc_s is not None
@@ -481,8 +522,8 @@ def evaluate_rules(
         d_required_m=critical_d_req,
         d_available_m=critical_d_avail,
         min_ttc_s=min_ttc_s,
-        min_return_gap_m=float(m4_cfg.min_return_gap_m),
-        lead_dist_m=lead_dist_m,
+        min_return_gap_m=risk_lead_req_m,
+        lead_dist_m=risk_lead_dist_m,
     )
 
     # ------------------------------------------------------------------

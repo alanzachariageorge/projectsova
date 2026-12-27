@@ -7,7 +7,6 @@ import sys
 from typing import Sequence
 
 STUB_COMMANDS: dict[str, int] = {
-    "hw-test": 14,
     "eval": 16,
     "faults": 18,
     "demo": 19,
@@ -312,6 +311,16 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--ego-speed-kmh", type=float, default=None, help="Manual ego speed (km/h)")
     run_p.add_argument("--session-dir", default=None, help="Custom session output directory")
 
+    hwt = subparsers.add_parser(
+        "hw-test", help="Verify real ESP32 serial link, ACKs, invalid frames, and unplug/replug"
+    )
+    hwt.add_argument("--port", default=None, help="Serial port override (default: config m5.port)")
+    hwt.add_argument(
+        "--skip-unplug",
+        action="store_true",
+        help="Skip interactive USB unplug/replug prompts",
+    )
+
     for cmd, day in STUB_COMMANDS.items():
         subparsers.add_parser(cmd, help=f"Not implemented yet (Day {day})")
 
@@ -540,6 +549,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             ego_speed_file=args.ego_speed_file,
             ego_speed_kmh=args.ego_speed_kmh,
             session_dir=args.session_dir,
+        )
+
+    if args.command == "hw-test":
+        from sova.m5_output.hw_test import hw_test_command
+
+        return hw_test_command(
+            cfg,
+            port=args.port,
+            skip_unplug=args.skip_unplug,
         )
 
     parser.print_help()

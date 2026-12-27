@@ -39,6 +39,14 @@ class FarRoiConfig:
 
 
 @dataclass(frozen=True)
+class SelfMaskConfig:
+    enabled: bool
+    min_width_frac: float
+    max_height_frac: float
+    bottom_y_frac: float
+
+
+@dataclass(frozen=True)
 class TrackerConfig:
     use_low_conf: bool
     track_buffer: int
@@ -54,6 +62,7 @@ class M1Config:
     classes: tuple[str, ...]
     device: str
     far_roi: FarRoiConfig
+    self_mask: SelfMaskConfig
     history_len: int
     tracker: TrackerConfig
 
@@ -484,6 +493,7 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
             "classes",
             "device",
             "far_roi",
+            "self_mask",
             "history_len",
             "tracker",
         },
@@ -520,6 +530,15 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
         ),
     )
 
+    sm_d = _require_mapping(m1_d["self_mask"], "m1.self_mask")
+    _check_keys(sm_d, {"enabled", "min_width_frac", "max_height_frac", "bottom_y_frac"}, "m1.self_mask")
+    self_mask = SelfMaskConfig(
+        enabled=_as_bool(sm_d["enabled"], "m1.self_mask.enabled"),
+        min_width_frac=_as_float(sm_d["min_width_frac"], "m1.self_mask.min_width_frac", gt_zero=True, max_value=1.0),
+        max_height_frac=_as_float(sm_d["max_height_frac"], "m1.self_mask.max_height_frac", gt_zero=True, max_value=1.0),
+        bottom_y_frac=_as_float(sm_d["bottom_y_frac"], "m1.self_mask.bottom_y_frac", gt_zero=True, max_value=1.0),
+    )
+
     m1 = M1Config(
         model=_as_str(m1_d["model"], "m1.model"),
         imgsz=_as_int(m1_d["imgsz"], "m1.imgsz", min_value=32),
@@ -528,6 +547,7 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
         classes=classes,
         device=_as_str(m1_d["device"], "m1.device"),
         far_roi=far_roi,
+        self_mask=self_mask,
         history_len=_as_int(m1_d["history_len"], "m1.history_len", min_value=1),
         tracker=tracker,
     )

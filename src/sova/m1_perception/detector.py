@@ -438,6 +438,23 @@ class VehicleDetector:
                     detections = nms_detections([*detections, *roi_dets], iou_thresh=self.config.iou)
                 else:
                     detections.sort(key=lambda d: d.conf, reverse=True)
+
+            # Filter wide, flat ego-vehicle hood / handlebar self-detections touching bottom edge.
+            sm = self.config.self_mask
+            if sm.enabled and detections:
+                kept_dets: list[Detection] = []
+                for det in detections:
+                    w_frac = (det.xyxy[2] - det.xyxy[0]) / max(1.0, float(frame_w))
+                    h_frac = (det.xyxy[3] - det.xyxy[1]) / max(1.0, float(frame_h))
+                    y2_frac = det.xyxy[3] / max(1.0, float(frame_h))
+                    if (
+                        w_frac >= sm.min_width_frac
+                        and h_frac <= sm.max_height_frac
+                        and y2_frac >= sm.bottom_y_frac
+                    ):
+                        continue
+                    kept_dets.append(det)
+                detections = kept_dets
             else:
                 detections.sort(key=lambda d: d.conf, reverse=True)
 

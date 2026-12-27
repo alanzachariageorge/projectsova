@@ -172,3 +172,26 @@ def test_real_yolov8n_on_synthetic_image() -> None:
     result = det.detect(synthetic)
     assert isinstance(result, list)
     assert det.latency_stats.count == 1
+
+
+def test_self_mask_filters_ego_hood_keeps_real_truck() -> None:
+    cfg = load_config()
+    fake = _FakeModel(
+        names={2: "car", 3: "motorcycle", 5: "bus", 7: "truck"},
+        responses=[
+            # Ego hood: w=0.96, h=0.30, y2=0.99 -> must be dropped
+            (
+                [
+                    [20.0, 276.0, 388.0, 396.0],
+                    [10.0, 80.0, 370.0, 396.0],  # tall truck w=0.90, h=0.79 -> must be kept
+                    [150.0, 150.0, 230.0, 230.0],  # normal car -> must be kept
+                ],
+                [0.65, 0.80, 0.70],
+                [2.0, 7.0, 2.0],
+            )
+        ],
+    )
+    det = VehicleDetector(cfg.m1, model=fake, warmup=False)
+    img = np.zeros((400, 400, 3), dtype=np.uint8)
+    out = det.detect(img)
+    assert [d.cls_name for d in out] == ["truck", "car"]

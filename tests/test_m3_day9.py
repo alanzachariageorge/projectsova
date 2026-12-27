@@ -404,3 +404,47 @@ def test_classify_lateral_band_multi_lane() -> None:
         )
         == LaneRole.ADJACENT_SAME
     )
+
+
+def test_m2_vertical_miss_extrapolates_using_lateral_m() -> None:
+    cfg = load_config(overrides=["road_type=multi_lane"])
+    cam = _make_cam()
+    # M2 region covers only y in [280, 480]; vehicle sits below at y=600.
+    poly = np.array([[500, 280], [780, 280], [820, 480], [460, 480]], dtype=np.float32)
+    m2 = M2Output(
+        frame_id=0,
+        t=0.0,
+        boundaries=[],
+        regions=[LaneRegion(region_id=0, polygon=poly, left_boundary=None, right_boundary=None, role="EGO")],
+        ego_region_id=0,
+        lane_conf=0.85,
+        ego_ref_x_bottom=640.0,
+        synthetic=False,
+        backend="stub",
+        age_frames=0,
+        latency_ms=1.0,
+        ok=True,
+    )
+    assoc = LaneAssociator(
+        cfg.m3,
+        lane_conf_min=cfg.m2.lane_conf_min,
+        traffic_side=cfg.traffic_side,
+        road_type=cfg.road_type,
+    )
+    tr = Track(
+        track_id=1,
+        cls_name="car",
+        conf=0.85,
+        xyxy=(590.0, 480.0, 690.0, 600.0),
+        bottom_center=(640.0, 600.0),
+        history=((0.0, 640.0, 600.0),),
+        state=TrackState.confirmed,
+        age=5,
+        hits=5,
+        time_since_update=0,
+        frame_id=0,
+        t=0.0,
+    )
+    res = assoc.associate(tr, m2, cam, frame_size=cam.image_size, lateral_m=0.2)
+    assert res.lane_role == LaneRole.EGO_AHEAD
+    assert "lane_extrapolated" in res.flags

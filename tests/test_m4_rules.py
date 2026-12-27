@@ -598,3 +598,93 @@ def test_multi_lane_passing_lane_rules() -> None:
     res_clear = evaluate_rules(m3_clear, cfg, lane_conf=0.85)
     assert res_clear.decision == Decision.SAFE
     assert res_clear.reasons == (ReasonCode.CLEAR,)
+
+
+def test_multi_lane_ignores_non_overtaking_side_and_checks_two_lane_opp_same_dir() -> None:
+    cfg_ml = load_config(overrides=["road_type=multi_lane", "m4.perception_range_m=250.0"])
+    # Left lane (lateral_m = -3.0) on traffic_side=left does NOT block right-side overtake.
+    m3_left = _make_m3_from_case(
+        {
+            "ego_mps": 5.0,
+            "vehicles": [
+                {
+                    "track_id": 30,
+                    "lane_role": "ADJACENT_SAME",
+                    "direction": "SAME_DIR",
+                    "lateral_m": -3.0,
+                    "dist_m": 15.0,
+                    "v_rel_mps": -1.0,
+                    "ttc_s": 15.0,
+                    "ttc_valid": True,
+                    "est_conf": 0.85,
+                }
+            ],
+        }
+    )
+    res_left = evaluate_rules(m3_left, cfg_ml, lane_conf=0.85)
+    assert res_left.decision == Decision.SAFE
+
+    # Two-lane road: SAME_DIR vehicle occupying OPPOSITE lane inside corridor -> UNSAFE.
+    cfg_2l = load_config(overrides=["road_type=two_lane", "m4.perception_range_m=250.0"])
+    m3_opp_same = _make_m3_from_case(
+        {
+            "ego_mps": 5.0,
+            "vehicles": [
+                {
+                    "track_id": 31,
+                    "lane_role": "OPPOSITE",
+                    "direction": "SAME_DIR",
+                    "lateral_m": 3.0,
+                    "dist_m": 20.0,
+                    "v_rel_mps": 0.0,
+                    "ttc_s": None,
+                    "ttc_valid": False,
+                    "est_conf": 0.85,
+                }
+            ],
+        }
+    )
+    res_opp_same = evaluate_rules(m3_opp_same, cfg_2l, lane_conf=0.85)
+    assert res_opp_same.decision == Decision.UNSAFE
+    assert ReasonCode.PASSING_LANE_BLOCKED.value in res_opp_same.reason_codes
+
+
+def test_risk_uses_speed_aware_lead_return_gap() -> None:
+    cfg = load_config(overrides=["m4.perception_range_m=250.0"])
+    m3_zero = _make_m3_from_case(
+        {
+            "ego_mps": 5.0,
+            "vehicles": [
+                {
+                    "track_id": 40,
+                    "lane_role": "EGO_AHEAD",
+                    "direction": "SAME_DIR",
+                    "dist_m": 40.0,
+                    "v_rel_mps": 0.0,
+                    "ttc_s": None,
+                    "ttc_valid": False,
+                    "est_conf": 0.90,
+                }
+            ],
+        }
+    )
+    m3_closing = _make_m3_from_case(
+        {
+            "ego_mps": 5.0,
+            "vehicles": [
+                {
+                    "track_id": 40,
+                    "lane_role": "EGO_AHEAD",
+                    "direction": "SAME_DIR",
+                    "dist_m": 40.0,
+                    "v_rel_mps": -2.0,
+                    "ttc_s": 20.0,
+                    "ttc_valid": True,
+                    "est_conf": 0.90,
+                }
+            ],
+        }
+    )
+    r0 = evaluate_rules(m3_zero, cfg, lane_conf=0.90).risk_breakdown.r_lead
+    r1 = evaluate_rules(m3_closing, cfg, lane_conf=0.90).risk_breakdown.r_lead
+    assert r1 > r0

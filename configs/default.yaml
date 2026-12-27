@@ -21,6 +21,11 @@ m1:
     y: 0.35
     w: 0.40
     h: 0.25
+  self_mask:
+    enabled: true
+    min_width_frac: 0.75
+    max_height_frac: 0.48
+    bottom_y_frac: 0.90
   history_len: 60
   tracker:
     use_low_conf: false

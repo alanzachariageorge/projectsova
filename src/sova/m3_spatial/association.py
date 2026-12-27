@@ -199,6 +199,18 @@ class LaneAssociator:
         if self._m2_is_usable(m2_out):
             assert m2_out is not None
             raw_role = _match_m2_regions(track.bottom_center, m2_out)
+            # When the vehicle sits vertically outside M2's ROI band (e.g. closer than
+            # bottom_y_frac=0.68 or farther than top_y_frac=0.32), extrapolate its lane
+            # from ground-plane lateral offset instead of discarding it as UNKNOWN.
+            if raw_role == LaneRole.UNKNOWN and lat is not None:
+                raw_role = classify_lateral_band(
+                    lat,
+                    lane_width_m=self.m3_cfg.lane_width_m,
+                    off_road_half_width_lanes=self.m3_cfg.off_road_half_width_lanes,
+                    traffic_side=self.traffic_side,
+                    road_type=self.road_type,
+                )
+                flags.append("lane_extrapolated")
         else:
             flags.append("lane_fallback")
             if lat is not None:

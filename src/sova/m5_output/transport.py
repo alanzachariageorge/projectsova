@@ -176,15 +176,20 @@ def detect_serial_port(
 def _default_serial_factory(port: str, baud: int, write_timeout_s: float) -> Any:
     import serial
 
-    return serial.Serial(
-        port=port,
-        baudrate=baud,
-        bytesize=serial.EIGHTBITS,
-        parity=serial.PARITY_NONE,
-        stopbits=serial.STOPBITS_ONE,
-        timeout=0.0,
-        write_timeout=write_timeout_s,
-    )
+    # Construct closed and de-assert DTR/RTS BEFORE open() so ESP32 DevKit
+    # auto-reset circuits are not triggered when Python attaches to the port.
+    ser = serial.Serial()
+    ser.port = port
+    ser.baudrate = baud
+    ser.bytesize = serial.EIGHTBITS
+    ser.parity = serial.PARITY_NONE
+    ser.stopbits = serial.STOPBITS_ONE
+    ser.timeout = 0.0
+    ser.write_timeout = write_timeout_s
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    return ser
 
 
 class SerialTransport(Transport):
@@ -198,6 +203,7 @@ class SerialTransport(Transport):
         write_timeout_s: float = 0.05,
         initial_backoff_s: float = 0.25,
         max_backoff_s: float = 5.0,
+        boot_grace_s: float = 0.5,
         clock: Callable[[], float] = time.monotonic,
         serial_factory: Callable[[str, int, float], Any] | None = None,
         list_ports_fn: Callable[[], list[Any]] | None = None,
@@ -208,12 +214,15 @@ class SerialTransport(Transport):
             raise ValueError(f"write_timeout_s must be >= 0, got {write_timeout_s}")
         if initial_backoff_s <= 0.0 or max_backoff_s < initial_backoff_s:
             raise ValueError("Invalid reconnect backoff bounds")
+        if boot_grace_s < 0.0:
+            raise ValueError(f"boot_grace_s must be >= 0, got {boot_grace_s}")
 
         self.port_spec = port
         self.baud = int(baud)
         self.write_timeout_s = float(write_timeout_s)
         self.initial_backoff_s = float(initial_backoff_s)
         self.max_backoff_s = float(max_backoff_s)
+        self.boot_grace_s = float(boot_grace_s)
         self._clock = clock
         self._serial_factory = serial_factory or _default_serial_factory
         self._list_ports_fn = list_ports_fn
@@ -221,6 +230,7 @@ class SerialTransport(Transport):
         self._lock = threading.Lock()
         self._ser: Any | None = None
         self._active_port: str | None = None
+        self._connected_at_t: float | None = None
         self._closed: bool = False
         self._backoff_s: float = self.initial_backoff_s
         self._next_retry_t: float = 0.0
@@ -230,6 +240,7 @@ class SerialTransport(Transport):
         ser = self._ser
         self._ser = None
         self._active_port = None
+        self._connected_at_t = None
         if ser is not None:
             try:
                 ser.close()
@@ -266,6 +277,7 @@ class SerialTransport(Transport):
         try:
             self._ser = self._serial_factory(target_port, self.baud, self.write_timeout_s)
             self._active_port = target_port
+            self._connected_at_t = now
             self._backoff_s = self.initial_backoff_s
             self._next_retry_t = 0.0
             logger.info("SerialTransport connected to %s @ %d baud", target_port, self.baud)
@@ -326,6 +338,14 @@ class SerialTransport(Transport):
     def active_port(self) -> str | None:
         with self._lock:
             return self._active_port
+
+    @property
+    def in_boot_grace(self) -> bool:
+        """True while inside ``boot_grace_s`` after opening the serial port."""
+        with self._lock:
+            if self._connected_at_t is None or self.boot_grace_s <= 0.0:
+                return False
+            return (float(self._clock()) - self._connected_at_t) < self.boot_grace_s
 
     @property
     def link_label(self) -> str:
