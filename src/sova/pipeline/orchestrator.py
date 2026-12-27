@@ -25,9 +25,10 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -277,6 +278,7 @@ class PipelineStats:
     m2_reused_frames: int
     m2_stale_failures: int
     decision_counts: dict[str, int]
+    reason_counts: dict[str, int]
     stage_stats: dict[str, TimingStats]
     m5_frames_sent: int
     m5_acks_received: int
@@ -299,6 +301,7 @@ class PipelineStats:
             "m2_reused_frames": self.m2_reused_frames,
             "m2_stale_failures": self.m2_stale_failures,
             "decision_counts": dict(self.decision_counts),
+            "reason_counts": dict(self.reason_counts),
             "stage_stats": {k: v.to_dict() for k, v in self.stage_stats.items()},
             "m5_frames_sent": self.m5_frames_sent,
             "m5_acks_received": self.m5_acks_received,
@@ -411,6 +414,7 @@ def render_pipeline_hud(
     m1_drops: int = 0,
     m2_reused: int = 0,
     deterministic: bool = False,
+    road_type: str = "two_lane",
 ) -> np.ndarray:
     """Render full Day 13 HUD: lanes, tracks/dist/v_rel/TTC, banner, reasons, stats."""
     canvas = rec.packet.image.copy()
@@ -431,8 +435,12 @@ def render_pipeline_hud(
         else f"INVALID ({ego.source})"
     )
     mode_txt = "DET" if deterministic else "LIVE"
+    calib_txt = "OK" if rec.m3.calib_ok else "MISMATCH/INVALID"
+    d_req_txt = "n/a" if rec.m4.d_required_m is None else f"{rec.m4.d_required_m:.1f}m"
+    d_av_txt = "n/a" if rec.m4.d_available_m is None else f"{rec.m4.d_available_m:.1f}m"
     extra = [
-        f"Frame: {rec.packet.frame_id} [{mode_txt}]  Ego: {ego_txt}",
+        f"Frame: {rec.packet.frame_id} [{mode_txt}]  Road: {road_type}  Calib: {calib_txt}",
+        f"Ego: {ego_txt}  Gap req/avail: {d_req_txt} / {d_av_txt}",
         f"M2: {rec.m2.backend} conf={rec.m2.lane_conf:.2f} age={rec.m2.age_frames} synth={rec.m2.synthetic}",
         f"M4: conf={rec.m4.confidence:.2f} risk={rec.m4.risk:.2f} fsm={rec.m4.fsm_state}",
         f"M5: {rec.led}  link={link_label}  drops={m1_drops}  m2_reused={m2_reused}",
@@ -485,6 +493,11 @@ def format_profile_table(stats: PipelineStats) -> str:
     e2e_p95 = stats.stage_stats["e2e"].p95_ms if "e2e" in stats.stage_stats else 0.0
     fps_ok = stats.avg_fps >= TARGET_MIN_FPS
     lat_ok = e2e_p95 < TARGET_MAX_E2E_P95_MS and stats.frames_processed > 0
+    top_reasons_str = (
+        ", ".join(f"{k}={v}" for k, v in sorted(stats.reason_counts.items(), key=lambda p: -p[1])[:5])
+        if stats.reason_counts
+        else "none"
+    )
     lines.extend(
         [
             f"Mode         : {'deterministic' if stats.deterministic else 'live/parallel'}  "
@@ -497,6 +510,7 @@ def format_profile_table(stats: PipelineStats) -> str:
             f"Decisions    : SAFE={stats.decision_counts.get('SAFE', 0)}  "
             f"UNSAFE={stats.decision_counts.get('UNSAFE', 0)}  "
             f"UNCERTAIN={stats.decision_counts.get('UNCERTAIN', 0)}",
+            f"Top reasons  : {top_reasons_str}",
             f"M5 Link      : sent={stats.m5_frames_sent}  acks={stats.m5_acks_received}  "
             f"invalid={stats.m5_invalid_replies}  errors={stats.m5_errors}  "
             f"rtt_p95={stats.m5_rtt_p95_ms:.2f} ms",
@@ -613,6 +627,7 @@ class PipelineOrchestrator:
             Decision.UNSAFE.value: 0,
             Decision.UNCERTAIN.value: 0,
         }
+        self._reason_counts: Counter[str] = Counter()
 
     def request_stop(self) -> None:
         self._stop_event.set()
@@ -917,6 +932,8 @@ class PipelineOrchestrator:
         self._decision_counts[m4_out.final.value] = (
             self._decision_counts.get(m4_out.final.value, 0) + 1
         )
+        for reason in m4_out.reasons:
+            self._reason_counts[reason] += 1
         return PipelineFrameRecord(
             packet=packet,
             m1=m1_out,
@@ -1114,6 +1131,7 @@ class PipelineOrchestrator:
                         m1_drops=self._dropped_m1_late,
                         m2_reused=self._m2_reused_frames,
                         deterministic=self.deterministic,
+                        road_type=self.cfg.road_type,
                     )
                     last_canvas = canvas
 
@@ -1208,6 +1226,7 @@ class PipelineOrchestrator:
             m2_reused_frames=self._m2_reused_frames,
             m2_stale_failures=self._m2_stale_failures,
             decision_counts=dict(self._decision_counts),
+            reason_counts=dict(self._reason_counts),
             stage_stats=self.timers.summary(),
             m5_frames_sent=m5_snap.frames_sent,
             m5_acks_received=m5_snap.acks_received,
@@ -1298,6 +1317,40 @@ def run_command(
         else None
     )
 
+    # Reduce CPU thread thrashing when M1 (YOLOv8n) and M2 (UFLD-v2) run in parallel on CPU.
+    effective_backend = (backend or cfg.m2.backend).strip().lower()
+    if effective_backend in ("auto", "hybrid", "ufld") and not deterministic:
+        try:
+            import torch
+
+            if not torch.cuda.is_available():
+                half_cores = max(1, (os.cpu_count() or 2) // 2)
+                torch.set_num_threads(half_cores)
+                logger.info("CPU parallel mode: capped torch intra-op threads to %d", half_cores)
+        except Exception:
+            pass
+
+    from sova.m4_decision.rules import assumed_closing_speed, compute_d_required, compute_t_total
+
+    ego_kmh_now = (
+        float(ego_speed_kmh)
+        if ego_speed_kmh is not None
+        else float(cfg.m3.ego_speed.manual_kmh)
+    )
+    if cfg.m3.ego_speed.mode == "manual" or ego_speed_kmh is not None:
+        t_tot = compute_t_total(cfg.m4)
+        v_ass = assumed_closing_speed(ego_kmh_now / 3.6, cfg.m4)
+        d_req_ass = compute_d_required(v_ass, t_tot, cfg.m4)
+        if d_req_ass > float(cfg.m4.perception_range_m):
+            logger.warning(
+                "At ego=%.1f km/h + assumed oncoming=%.1f km/h, d_required=%.1fm > "
+                "m4.perception_range_m=%.1fm; clear roads will stay UNCERTAIN (RANGE_INSUFFICIENT).",
+                ego_kmh_now,
+                cfg.m4.assumed_oncoming_kmh,
+                d_req_ass,
+                cfg.m4.perception_range_m,
+            )
+
     transport: Transport = create_transport(
         transport_kind,
         port=port if port is not None else cfg.m5.port,
@@ -1338,6 +1391,21 @@ def run_command(
     horizon_y = cam.horizon_y if cam is not None else None
     try:
         with src:
+            try:
+                props = src.properties()
+                if cam is not None and not cam.matches_size(props.width, props.height):
+                    logger.warning(
+                        "Calibration resolution mismatch: video is %dx%d but %s is %dx%d. "
+                        "M3 will report calib_ok=False (UNCERTAIN / CALIB_INVALID). "
+                        "Pass --calib <matching_calibration.yaml>.",
+                        props.width,
+                        props.height,
+                        resolved_calib,
+                        cam.width,
+                        cam.height,
+                    )
+            except Exception:
+                pass
             stats = orchestrator.run(
                 src,
                 max_frames=max_frames,

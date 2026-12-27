@@ -13,6 +13,7 @@ from sova.config import ConfigError, config_hash, default_config_path, load_conf
 def test_load_default_config_matches_interfaces() -> None:
     cfg = load_config()
     assert cfg.traffic_side == "left"
+    assert cfg.road_type == "two_lane"
     assert cfg.source.width == 1280
     assert cfg.source.height == 720
     assert cfg.source.fps == 30
@@ -114,6 +115,8 @@ def test_bad_values_rejected() -> None:
         load_config(overrides=["m1.conf=1.5"])
     with pytest.raises(ConfigError, match="traffic_side"):
         load_config(overrides=["traffic_side=center"])
+    with pytest.raises(ConfigError, match="road_type"):
+        load_config(overrides=["road_type=highway"])
     with pytest.raises(ConfigError, match="m2.backend"):
         load_config(overrides=["m2.backend=magic"])
     with pytest.raises(ConfigError, match="m4.fsm"):

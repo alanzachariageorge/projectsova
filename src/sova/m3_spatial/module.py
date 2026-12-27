@@ -229,6 +229,7 @@ class SpatialEstimation:
             cfg.m3,
             lane_conf_min=cfg.m2.lane_conf_min,
             traffic_side=cfg.traffic_side,
+            road_type=cfg.road_type,
         )
         self.direction_clf = DirectionClassifier(cfg.m3)
         self.kf_bank = TrackKalmanBank(cfg.m3.kf)

@@ -50,6 +50,7 @@ class SituationAssessment:
     oncoming: tuple[VehicleState, ...]
     lead_ahead: VehicleState | None
     lead_vehicles: tuple[VehicleState, ...]
+    passing_lane_vehicles: tuple[VehicleState, ...]
     relevant_vehicles: tuple[VehicleState, ...]
     has_lost_oncoming_track: bool
 
@@ -188,10 +189,15 @@ def _is_input_stale(m3: M3Output, cfg: SovaConfig, now_t: float | None) -> bool:
     return age < 0.0 or age > float(cfg.m4.stale_s)
 
 
-def assess_situation(m3: M3Output) -> SituationAssessment:
-    """Collect oncoming-lane obstacles and nearest ego-lane lead vehicle."""
+def assess_situation(
+    m3: M3Output,
+    *,
+    road_type: str = "two_lane",
+) -> SituationAssessment:
+    """Collect oncoming-lane obstacles, ego-lane lead vehicles, and (on multi-lane roads) passing-lane vehicles."""
     oncoming_by_id: dict[int, VehicleState] = {}
     lead_candidates: list[VehicleState] = []
+    passing_by_id: dict[int, VehicleState] = {}
     has_lost_oncoming_track = False
 
     def _consider_vehicle(vs: VehicleState) -> None:
@@ -208,6 +214,8 @@ def assess_situation(m3: M3Output) -> SituationAssessment:
                 oncoming_by_id[vs.track_id] = vs
         elif vs.lane_role == LaneRole.EGO_AHEAD and not is_lost:
             lead_candidates.append(vs)
+        elif road_type == "multi_lane" and vs.lane_role == LaneRole.ADJACENT_SAME and not is_lost:
+            passing_by_id[vs.track_id] = vs
 
     for vs in m3.vehicles:
         _consider_vehicle(vs)
@@ -250,15 +258,19 @@ def assess_situation(m3: M3Output) -> SituationAssessment:
         return (0, d, vs.track_id)
 
     oncoming = tuple(sorted(oncoming_by_id.values(), key=_sort_key))
+    passing_lane_vehicles = tuple(sorted(passing_by_id.values(), key=_sort_key))
 
     relevant_map: dict[int, VehicleState] = {vs.track_id: vs for vs in oncoming}
     for vs in lead_vehicles:
+        relevant_map[vs.track_id] = vs
+    for vs in passing_lane_vehicles:
         relevant_map[vs.track_id] = vs
 
     return SituationAssessment(
         oncoming=oncoming,
         lead_ahead=lead_ahead,
         lead_vehicles=lead_vehicles,
+        passing_lane_vehicles=passing_lane_vehicles,
         relevant_vehicles=tuple(relevant_map.values()),
         has_lost_oncoming_track=has_lost_oncoming_track,
     )
@@ -292,7 +304,7 @@ def evaluate_rules(
     """
     m4_cfg = cfg.m4
     t_total = compute_t_total(m4_cfg)
-    situation = assess_situation(m3)
+    situation = assess_situation(m3, road_type=cfg.road_type)
 
     ego_ok = _is_ego_speed_valid(m3, cfg)
     ego_mps = float(m3.ego_speed.mps) if ego_ok and m3.ego_speed.mps is not None else None
@@ -380,8 +392,9 @@ def evaluate_rules(
         else:
             critical_d_req = None
 
-    # Lead vehicles ahead in ego lane (return-gap rule): check ALL active
-    # ego-lane vehicles so an unresolved vehicle can never hide behind another.
+    # Lead vehicles ahead in ego lane (speed-aware dynamic return-gap rule):
+    # if the lead vehicle is slower (v_rel < 0), it closes during T_total,
+    # so require min_return_gap_m + (-v_rel) * T_total now.
     lead_dist_m: float | None = None
     for lead_vs in situation.lead_vehicles:
         ld = _vehicle_distance(lead_vs)
@@ -390,10 +403,54 @@ def evaluate_rules(
             unresolved_obstacle = True
             continue
         lead_dist_m = ld if lead_dist_m is None else min(lead_dist_m, ld)
-        if ld < float(m4_cfg.min_return_gap_m):
+        lead_close_mps = (
+            max(0.0, -float(lead_vs.v_rel_mps))
+            if (lead_vs.v_rel_mps is not None and math.isfinite(lead_vs.v_rel_mps))
+            else 0.0
+        )
+        d_lead_req = float(m4_cfg.min_return_gap_m) + lead_close_mps * t_total
+        if ld < d_lead_req:
             (confirmed_hazards if lead_confirmed else unconfirmed_hazards).append(
                 ReasonCode.LEAD_TOO_CLOSE
             )
+
+    # Multi-lane passing-lane check (ADJACENT_SAME on road_type == 'multi_lane').
+    overtake_corridor_m = (
+        float(m4_cfg.truck_length_m)
+        + float(m4_cfg.follow_gap_m)
+        + float(m4_cfg.car_length_m)
+        + float(m4_cfg.clear_gap_m)
+    )
+    for pass_vs in situation.passing_lane_vehicles:
+        pd = _vehicle_distance(pass_vs)
+        pass_confirmed = _is_track_confirmed(pass_vs, confirmed_track_ids)
+        if pd is None:
+            unresolved_obstacle = True
+            continue
+        pass_close_mps = (
+            max(0.0, -float(pass_vs.v_rel_mps))
+            if (pass_vs.v_rel_mps is not None and math.isfinite(pass_vs.v_rel_mps))
+            else 0.0
+        )
+        d_pass_req = overtake_corridor_m + pass_close_mps * t_total + float(m4_cfg.d_margin_m)
+        pass_ttc_valid = bool(
+            pass_vs.ttc_valid
+            and pass_vs.ttc_s is not None
+            and math.isfinite(pass_vs.ttc_s)
+            and pass_vs.ttc_s >= 0.0
+        )
+        pass_ttc_val = float(pass_vs.ttc_s) if (pass_ttc_valid and pass_vs.ttc_s is not None) else None
+        if pass_ttc_val is not None:
+            min_ttc_s = pass_ttc_val if min_ttc_s is None else min(min_ttc_s, pass_ttc_val)
+        if pd < d_pass_req or (pass_ttc_val is not None and pass_ttc_val < ttc_limit_s):
+            (confirmed_hazards if pass_confirmed else unconfirmed_hazards).append(
+                ReasonCode.PASSING_LANE_BLOCKED
+            )
+        ratio = math.inf if pd <= 0.0 else (d_pass_req / pd)
+        if ratio > critical_ratio:
+            critical_ratio = ratio
+            critical_d_req = d_pass_req
+            critical_d_avail = pd
 
     # Confidence and continuous risk score (for display / logging).
     conf_bd = compute_overall_confidence(

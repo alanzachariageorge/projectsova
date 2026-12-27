@@ -340,3 +340,21 @@ def test_ego_region_surface_check_rejects_blue_shirt_and_dark_helmet() -> None:
 
     dark_helmet = np.full((720, 1280, 3), (20, 20, 22), dtype=np.uint8)
     assert is_ego_region_road_like(dark_helmet, poly, cfg) is False
+
+
+def test_build_regions_multi_lane_assigns_adjacent_same_both_sides() -> None:
+    cfg = load_config()
+    raw_lines = [
+        _line_points(120.0, 250.0),
+        _line_points(420.0, 500.0),
+        _line_points(820.0, 760.0),
+        _line_points(1120.0, 1020.0),
+    ]
+    raw = _make_raw(raw_lines, [0.9, 0.9, 0.9, 0.9])
+    for side in ("left", "right"):
+        est = LaneStructureEstimator(cfg.m2, traffic_side=side, road_type="multi_lane")
+        out = est.update(raw, frame_id=0, t=0.0, img_width=1280, img_height=720)
+        assert not out.synthetic
+        assert out.ego_region_id == 1
+        roles = [r.role for r in out.regions]
+        assert roles == ["ADJACENT_SAME", "EGO", "ADJACENT_SAME"]

@@ -1,6 +1,7 @@
 # SOVA default configuration (contract v1)
 # Starting values only; tune on Days 16-17.
 traffic_side: left
+road_type: two_lane       # two_lane | multi_lane (4-lane/divided: right lane is same-dir passing lane)
 
 source:
   width: 1280

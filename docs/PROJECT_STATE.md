@@ -1,5 +1,5 @@
 # SOVA project state
-Last updated: 2026-12-24
+Last updated: 2026-12-27
 Current day: 13
 
 ## Day log
@@ -58,6 +58,7 @@ Current day: 13
 - 2026-12-22 - Day 12 scenarios apply `config_overrides: ["m4.perception_range_m=220.0"]` to exercise `SAFE -> UNSAFE` transitions at staged 5 m/s ego speed (default `perception_range_m=100.0` intentionally keeps clear-road output `UNCERTAIN` until measured on Day 17). Set `steady: false` on `track_flicker.yaml` (deliberate repeated dropout stress test: 35/min transitions, 0 false-GREEN) and added `steady_unsafe.yaml` at 45 m (`d_req=58.3 m`, fixed from initial 70 m which was clear) to verify steady `UNSAFE` flicker (4.00/min).
 - 2026-12-24 - Added `m2.max_age_frames: 15` to `configs/default.yaml`, `src/sova/config.py`, and `docs/INTERFACES.md` section 5 for Day 13 parallel join staleness; kept `src/sova/types.py` unchanged. Used `_flight_cond` bounded blocking in `--deterministic` mode after integration testing caught `_in_flight` eviction on fast synthetic clips (`max_keep=max(4, 2*queue_size)` bounds memory for long clips with zero drops).
 - 2026-12-24 - In `PipelineOrchestrator`, passed `now_t=m3_out.t` in `--deterministic` mode (file timestamps start at `0.0`) and `now_t=m3_out.t + (monotonic - t_capture)` in live mode so `m4.stale_s` tracks real processing age; `DriverOutput` still uses `time.monotonic()` independently for stall fail-safe to `WHITE`. Deferred PyTorch CPU thread contention tuning to Day 18 (per Day 13 scope).
+- 2026-12-27 - Diagnosed why `video1.mp4` showed `UNCERTAIN` on all frames (`CALIB_INVALID` against `1920x1080` default calib; `RANGE_INSUFFICIENT` with `d_req=179.56m > perception_range_m=100.0m` at default `30+60 km/h`). Added `road_type: two_lane` (`two_lane | multi_lane`) in config/M2/M3/M4 so divided roads label the adjacent passing lane `ADJACENT_SAME` and M4 checks it (`PASSING_LANE_BLOCKED`), made `EGO_AHEAD` return gap speed-aware (`min_return_gap_m + max(0, -v_rel) * T_total`), added explicit startup/HUD diagnostics (`CALIB MISMATCH`, `d_req/d_avail`, `Top reasons`), and capped PyTorch CPU intra-op threads to `max(1, cpu_count // 2)` in live parallel `auto`/`hybrid`/`ufld`. Safety Rule 1 (`RANGE_INSUFFICIENT -> UNCERTAIN`) was intentionally preserved.
 
 ## Parameters changed from configs/default.yaml (value - evidence)
 
@@ -68,7 +69,12 @@ Current day: 13
   - `FileSource (synthetic 720p)` 1280x720 (150 frames, container fps=30.00): 422.7 FPS, mean=2.34 ms, p50=2.04 ms, p95=4.03 ms, drops=0.
   - Camera index 0: not detected / failed to open (skipped).
 - Replay CLI smoke check (`video1.mp4`, deterministic, 30 frames): avg FPS=831.8, read mean=1.36 ms, p50=0.94 ms, p95=2.97 ms.
-- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `234 passed in 35.03s` (incl. `tests/test_pipeline_integration.py` covering deterministic exactness + session JSONL/video, parallel M1/M2 threads, forced exception fail-safe across M1–M4, source stall `GREEN -> WHITE`, M2 hang from frame 0 and after frame 0 past `m2.max_age_frames`, and M1 late/stale drop -> `WHITE`).
+- Tests: `.venv\Scripts\python.exe -m pytest -q` -> `238 passed in 58.94s` (incl. new `road_type=multi_lane`, `PASSING_LANE_BLOCKED`, and speed-aware dynamic lead return-gap tests).
+- 2026-12-27 pipeline verification (CPU i3-1115G4):
+  - `video1.mp4` (`848x478 @ 55.75 fps`, `calib_video1_nominal.yaml`, `--backend classical`, `--ego-speed-kmh 18`, `--set m4.assumed_oncoming_kmh=20`, deterministic 40f): `avg_fps=9.71`, `e2e p95=499.99ms`, raw reasons `CLEAR=26, LOW_CONFIDENCE=14, LANE_UNRELIABLE=9` (FSM stayed `UNCERTAIN` because `100/92=1.087 < enter_safe_ratio=1.15`).
+  - `video1.mp4` (`--ego-speed-kmh 14`, `--set m4.assumed_oncoming_kmh=16`, deterministic 40f): `avg_fps=10.32`, `e2e p95=427.37ms`, raw reasons `CLEAR=26, LOW_CONFIDENCE=14, LANE_UNRELIABLE=9` (FSM held `UNCERTAIN` because `lane_conf` dipped at `f=32` inside `min_dwell_safe_s=0.5s`).
+  - `road1.mp4` (`1920x1080`, `--set road_type=multi_lane`, `--backend classical`, live/parallel 60f): `processed=17`, `avg_fps=6.20`, `e2e p95=258.35ms` (`PASS`), `UNSAFE=10, UNCERTAIN=7`, `Top reasons: LEAD_TOO_CLOSE=16, LOW_CONFIDENCE=7, UNCONFIRMED_HAZARD=6, LANE_UNRELIABLE=5, RANGE_INSUFFICIENT=5`.
+  - `road1.mp4` (`--backend auto`, live/parallel 60f, PyTorch threads capped to `2`): worst M1 age dropped from `0.909s` to `0.531s`, still `> m4.stale_s (0.300s)` so `processed=0`, fail-safe `WHITE` (`M5 sent=31, acks=31, rtt_p95=0.20ms`).
 - Day 13 `python -m sova run --source data/raw/road1.mp4 --output virtual --profile` (`1920x1080`, CPU-only i3-1115G4, `configs/calibration.yaml` lower-accuracy `nominal_hfov`, `config_hash=ef4f84a24ad5ac75`, targets `>=10 FPS` and `<300 ms p95`):
   - **Live/parallel `--backend auto` (`hybrid`, 60 frames captured)**: PyTorch CPU thread contention pushed M1 age to `0.310–0.909 s > m4.stale_s (0.300 s)`. Fail-safe dropped all 60 stale frames (`processed=0`, `m1_late_events=7`, `m2_q_dropped=48`), M5 heartbeat stayed `WHITE` (`sent=31, acks=31, rtt_p95=0.16 ms`). Targets: **NOT MET**.
   - **Deterministic `--backend auto` (`hybrid`, 30 frames)**: `avg_fps=4.47`, `elapsed=6.71 s`, `SAFE=0 UNSAFE=25 UNCERTAIN=5`, `m1 mean=213.63ms p50=252.52ms p95=348.13ms`, `m2 mean=183.55ms p50=7.72ms p95=599.33ms`, `m3 mean=2.52ms p95=7.30ms`, `m4 mean=0.13ms p95=0.16ms`, `m5_send mean=0.01ms p95=0.01ms`, `e2e mean=832.83ms p50=838.76ms p95=1084.28ms max=1256.29ms`, `M5 sent=81 acks=81 rtt_p95=0.19 ms`. Targets: **NOT MET**.

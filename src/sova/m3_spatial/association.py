@@ -57,6 +57,7 @@ def classify_lateral_band(
     lane_width_m: float,
     off_road_half_width_lanes: float,
     traffic_side: str,
+    road_type: str = "two_lane",
 ) -> LaneRole:
     """Assign a lane role from ground-plane lateral offset ``X`` (positive right)."""
     half_lane = 0.5 * float(lane_width_m)
@@ -67,6 +68,8 @@ def classify_lateral_band(
     if abs(lateral_m) > outer_edge:
         return LaneRole.OFF_ROAD
 
+    if road_type == "multi_lane":
+        return LaneRole.ADJACENT_SAME
     if traffic_side == "left":
         return LaneRole.OPPOSITE if lateral_m > 0.0 else LaneRole.ADJACENT_SAME
     if traffic_side == "right":
@@ -111,12 +114,16 @@ class LaneAssociator:
         *,
         lane_conf_min: float,
         traffic_side: str,
+        road_type: str = "two_lane",
     ) -> None:
         self.m3_cfg = m3_cfg
         self.lane_conf_min = float(lane_conf_min)
         if traffic_side not in ("left", "right"):
             raise ValueError(f"traffic_side must be 'left' or 'right', got {traffic_side!r}")
+        if road_type not in ("two_lane", "multi_lane"):
+            raise ValueError(f"road_type must be 'two_lane' or 'multi_lane', got {road_type!r}")
         self.traffic_side = traffic_side
+        self.road_type = road_type
         self._states: dict[int, _RoleTrackState] = {}
 
     def reset(self) -> None:
@@ -200,6 +207,7 @@ class LaneAssociator:
                     lane_width_m=self.m3_cfg.lane_width_m,
                     off_road_half_width_lanes=self.m3_cfg.off_road_half_width_lanes,
                     traffic_side=self.traffic_side,
+                    road_type=self.road_type,
                 )
             else:
                 raw_role = LaneRole.UNKNOWN

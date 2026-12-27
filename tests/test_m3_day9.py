@@ -371,3 +371,36 @@ def test_overlay_helper_draws_labels() -> None:
     out = draw_vehicles(canvas, m1.tracks, states)
     assert out.shape == (720, 1280, 3)
     assert int(np.sum(out)) > 0
+
+
+def test_classify_lateral_band_multi_lane() -> None:
+    assert (
+        classify_lateral_band(
+            3.0,
+            lane_width_m=3.0,
+            off_road_half_width_lanes=1.5,
+            traffic_side="left",
+            road_type="two_lane",
+        )
+        == LaneRole.OPPOSITE
+    )
+    assert (
+        classify_lateral_band(
+            3.0,
+            lane_width_m=3.0,
+            off_road_half_width_lanes=1.5,
+            traffic_side="left",
+            road_type="multi_lane",
+        )
+        == LaneRole.ADJACENT_SAME
+    )
+    assert (
+        classify_lateral_band(
+            -3.0,
+            lane_width_m=3.0,
+            off_road_half_width_lanes=1.5,
+            traffic_side="right",
+            road_type="multi_lane",
+        )
+        == LaneRole.ADJACENT_SAME
+    )

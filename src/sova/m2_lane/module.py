@@ -224,7 +224,11 @@ class LaneUnderstanding:
             raise ValueError(f"Unsupported M2 backend: {self.requested_backend!r}")
 
         self.timers = StageTimers()
-        self.estimator = LaneStructureEstimator(cfg.m2, traffic_side=cfg.traffic_side)
+        self.estimator = LaneStructureEstimator(
+            cfg.m2,
+            traffic_side=cfg.traffic_side,
+            road_type=cfg.road_type,
+        )
         self._ego_ref_provider = ego_ref_provider
 
         self._ufld_backend: Any | None = ufld_backend

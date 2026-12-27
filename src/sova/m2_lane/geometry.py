@@ -398,15 +398,20 @@ def build_regions_with_roles(
     ego_ref_x_bottom: float,
     traffic_side: str,
     cfg: M2Config,
+    road_type: str = "two_lane",
 ) -> tuple[list[LaneRegion], int | None]:
     """Build adjacent-boundary polygons clipped to the image and assign roles.
 
     Role rules:
     - The region containing ``ego_ref_x_bottom`` at ``ref_y`` is ``EGO``.
-    - If ``traffic_side == 'left'``, the region immediately to the RIGHT of EGO
-      is ``OPPOSITE`` and immediately to the LEFT is ``ADJACENT_SAME``.
-    - If ``traffic_side == 'right'``, the region immediately to the LEFT of EGO
-      is ``OPPOSITE`` and immediately to the RIGHT is ``ADJACENT_SAME``.
+    - For ``road_type == 'two_lane'`` (undivided two-way road):
+      - If ``traffic_side == 'left'``, immediately RIGHT of EGO is ``OPPOSITE``
+        and immediately LEFT is ``ADJACENT_SAME``.
+      - If ``traffic_side == 'right'``, immediately LEFT of EGO is ``OPPOSITE``
+        and immediately RIGHT is ``ADJACENT_SAME``.
+    - For ``road_type == 'multi_lane'`` (divided / 4-lane road with >=2 lanes per
+      direction): adjacent regions on both sides of EGO are ``ADJACENT_SAME``
+      so the same-direction passing lane is not mislabeled as ``OPPOSITE``.
     - All other regions (or all regions when no region contains
       ``ego_ref_x_bottom``) are ``UNKNOWN``.
     """
@@ -468,12 +473,19 @@ def build_regions_with_roles(
             ego_list_idx = idx
             break
 
-    if traffic_side == "left":
+    if road_type not in ("two_lane", "multi_lane"):
+        raise ValueError(f"Unsupported road_type: {road_type!r}")
+    if road_type == "multi_lane":
+        opp_idx = None
+        adj_indices: set[int] = (
+            set() if ego_list_idx is None else {ego_list_idx - 1, ego_list_idx + 1}
+        )
+    elif traffic_side == "left":
         opp_idx = None if ego_list_idx is None else ego_list_idx + 1
-        adj_idx = None if ego_list_idx is None else ego_list_idx - 1
+        adj_indices = set() if ego_list_idx is None else {ego_list_idx - 1}
     elif traffic_side == "right":
         opp_idx = None if ego_list_idx is None else ego_list_idx - 1
-        adj_idx = None if ego_list_idx is None else ego_list_idx + 1
+        adj_indices = set() if ego_list_idx is None else {ego_list_idx + 1}
     else:
         raise ValueError(f"Unsupported traffic_side: {traffic_side!r}")
 
@@ -483,7 +495,7 @@ def build_regions_with_roles(
             role = "EGO"
         elif idx == opp_idx:
             role = "OPPOSITE"
-        elif idx == adj_idx:
+        elif idx in adj_indices:
             role = "ADJACENT_SAME"
         else:
             role = "UNKNOWN"
@@ -581,9 +593,16 @@ def build_synthetic_corridor(
 class LaneStructureEstimator:
     """Stateful lane structure builder with smoothing, hold/decay, and fallback."""
 
-    def __init__(self, cfg: M2Config, *, traffic_side: str = "left") -> None:
+    def __init__(
+        self,
+        cfg: M2Config,
+        *,
+        traffic_side: str = "left",
+        road_type: str = "two_lane",
+    ) -> None:
         self.cfg = cfg
         self.traffic_side = traffic_side
+        self.road_type = road_type
         self._last_polys: list[tuple[float, float, float]] | None = None
         self._last_x_ref: list[float] | None = None
         self._last_y_bounds: list[tuple[float, float]] | None = None
@@ -721,6 +740,7 @@ class LaneStructureEstimator:
                 ego_ref_x_bottom=ego_x,
                 traffic_side=self.traffic_side,
                 cfg=self.cfg,
+                road_type=self.road_type,
             )
 
             # Reject hallucinated lanes painted over strongly coloured cloth / dark helmet.

@@ -18,6 +18,7 @@ class ReasonCode(str, Enum):
     ONCOMING_TOO_CLOSE = "ONCOMING_TOO_CLOSE"
     TTC_TOO_SHORT = "TTC_TOO_SHORT"
     LEAD_TOO_CLOSE = "LEAD_TOO_CLOSE"
+    PASSING_LANE_BLOCKED = "PASSING_LANE_BLOCKED"
 
     # Rule tier 3: uncertainty / insufficient evidence -> UNCERTAIN
     OPPOSITE_LOST_RECENTLY = "OPPOSITE_LOST_RECENTLY"
@@ -39,6 +40,7 @@ REASON_MESSAGES: dict[ReasonCode, str] = {
     ReasonCode.ONCOMING_TOO_CLOSE: "An opposing-lane vehicle is closer than the required overtaking distance.",
     ReasonCode.TTC_TOO_SHORT: "Time-to-collision to an oncoming vehicle is below the safety multiple of overtaking time.",
     ReasonCode.LEAD_TOO_CLOSE: "Vehicle ahead in the ego lane is too close to return safely.",
+    ReasonCode.PASSING_LANE_BLOCKED: "A vehicle in the adjacent passing lane blocks the overtaking corridor.",
     ReasonCode.OPPOSITE_LOST_RECENTLY: "A confirmed oncoming or opposing-lane vehicle track was lost recently.",
     ReasonCode.LANE_UNRELIABLE: "Lane geometry is missing, synthetic, or below minimum confidence.",
     ReasonCode.LOW_CONFIDENCE: "Overall decision confidence is below the minimum threshold.",

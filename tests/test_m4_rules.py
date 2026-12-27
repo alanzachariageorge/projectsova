@@ -452,7 +452,121 @@ def test_randomized_safety_never_outputs_safe_on_invalid_or_hazard() -> None:
                             assert v.ttc_s >= ttc_limit
                 elif v.lane_role == LaneRole.EGO_AHEAD and "track_lost" not in v.flags:
                     assert v.dist_m is not None
-                    assert v.dist_m >= cfg.m4.min_return_gap_m
+                    lead_close = max(0.0, -v.v_rel_mps) if v.v_rel_mps is not None else 0.0
+                    assert v.dist_m >= cfg.m4.min_return_gap_m + lead_close * t_total
 
     # Ensure the generator actually reached SAFE cases so the invariants are non-vacuous.
     assert safe_count > 0
+
+
+def test_dynamic_return_gap_checks_slower_lead_vehicle() -> None:
+    cfg = load_config(overrides=["m4.perception_range_m=250.0"])
+    # Same distance (30 m): steady lead is SAFE, slower lead (v_rel=-2.0 m/s) requires
+    # 25.0 + 2.0 * 6.0625 = 37.125 m > 30.0 m -> UNSAFE (LEAD_TOO_CLOSE).
+    m3_steady = _make_m3_from_case(
+        {
+            "ego_mps": 5.0,
+            "vehicles": [
+                {
+                    "track_id": 10,
+                    "lane_role": "EGO_AHEAD",
+                    "direction": "SAME_DIR",
+                    "dist_m": 30.0,
+                    "v_rel_mps": 0.0,
+                    "ttc_s": None,
+                    "ttc_valid": False,
+                    "est_conf": 0.90,
+                }
+            ],
+        }
+    )
+    res_steady = evaluate_rules(m3_steady, cfg, lane_conf=0.90)
+    assert res_steady.decision == Decision.SAFE
+
+    m3_slower = _make_m3_from_case(
+        {
+            "ego_mps": 5.0,
+            "vehicles": [
+                {
+                    "track_id": 10,
+                    "lane_role": "EGO_AHEAD",
+                    "direction": "SAME_DIR",
+                    "dist_m": 30.0,
+                    "v_rel_mps": -2.0,
+                    "ttc_s": 15.0,
+                    "ttc_valid": True,
+                    "est_conf": 0.90,
+                }
+            ],
+        }
+    )
+    res_slower = evaluate_rules(m3_slower, cfg, lane_conf=0.90)
+    assert res_slower.decision == Decision.UNSAFE
+    assert ReasonCode.LEAD_TOO_CLOSE.value in res_slower.reason_codes
+
+
+def test_multi_lane_passing_lane_rules() -> None:
+    cfg = load_config(overrides=["road_type=multi_lane", "m4.perception_range_m=250.0"])
+    # Corridor = 12 + 8 + 4.5 + 8 = 32.5 m; + d_margin (20 m) = 52.5 m.
+    m3_blocked = _make_m3_from_case(
+        {
+            "ego_mps": 5.0,
+            "vehicles": [
+                {
+                    "track_id": 21,
+                    "lane_role": "ADJACENT_SAME",
+                    "direction": "SAME_DIR",
+                    "dist_m": 40.0,
+                    "v_rel_mps": 0.0,
+                    "ttc_s": None,
+                    "ttc_valid": False,
+                    "est_conf": 0.85,
+                }
+            ],
+        }
+    )
+    res_blocked = evaluate_rules(m3_blocked, cfg, lane_conf=0.85)
+    assert res_blocked.decision == Decision.UNSAFE
+    assert ReasonCode.PASSING_LANE_BLOCKED.value in res_blocked.reason_codes
+
+    m3_unresolved = _make_m3_from_case(
+        {
+            "ego_mps": 5.0,
+            "vehicles": [
+                {
+                    "track_id": 22,
+                    "lane_role": "ADJACENT_SAME",
+                    "direction": "SAME_DIR",
+                    "dist_m": None,
+                    "v_rel_mps": None,
+                    "ttc_s": None,
+                    "ttc_valid": False,
+                    "est_conf": 0.0,
+                }
+            ],
+        }
+    )
+    res_unres = evaluate_rules(m3_unresolved, cfg, lane_conf=0.85)
+    assert res_unres.decision == Decision.UNCERTAIN
+    assert ReasonCode.UNRESOLVED_OBSTACLE.value in res_unres.reason_codes
+
+    m3_clear = _make_m3_from_case(
+        {
+            "ego_mps": 5.0,
+            "vehicles": [
+                {
+                    "track_id": 23,
+                    "lane_role": "ADJACENT_SAME",
+                    "direction": "SAME_DIR",
+                    "dist_m": 80.0,
+                    "v_rel_mps": 2.0,
+                    "ttc_s": None,
+                    "ttc_valid": False,
+                    "est_conf": 0.85,
+                }
+            ],
+        }
+    )
+    res_clear = evaluate_rules(m3_clear, cfg, lane_conf=0.85)
+    assert res_clear.decision == Decision.SAFE
+    assert res_clear.reasons == (ReasonCode.CLEAR,)

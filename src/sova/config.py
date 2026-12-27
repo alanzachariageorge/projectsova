@@ -310,6 +310,7 @@ class PipelineConfig:
 @dataclass(frozen=True)
 class SovaConfig:
     traffic_side: str
+    road_type: str
     source: SourceConfig
     m1: M1Config
     m2: M2Config
@@ -455,11 +456,12 @@ def _read_yaml_mapping(path: Path) -> dict[str, Any]:
 def _build_config(raw: dict[str, Any]) -> SovaConfig:
     _check_keys(
         raw,
-        {"traffic_side", "source", "m1", "m2", "m3", "m4", "m5", "pipeline"},
+        {"traffic_side", "road_type", "source", "m1", "m2", "m3", "m4", "m5", "pipeline"},
         "root",
     )
 
     traffic_side = _as_str(raw["traffic_side"], "traffic_side", choices={"left", "right"})
+    road_type = _as_str(raw["road_type"], "road_type", choices={"two_lane", "multi_lane"})
 
     # source
     src_d = _require_mapping(raw["source"], "source")
@@ -1220,6 +1222,7 @@ def _build_config(raw: dict[str, Any]) -> SovaConfig:
 
     return SovaConfig(
         traffic_side=traffic_side,
+        road_type=road_type,
         source=source,
         m1=m1,
         m2=m2,
