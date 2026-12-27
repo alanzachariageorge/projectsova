@@ -199,7 +199,7 @@ m4:
   assumed_oncoming_kmh: 60.0    # used only when no oncoming vehicle is visible
   perception_range_m: 100.0     # placeholder: MUST be measured on Day 17
   min_return_gap_m: 25.0        # lead vehicle ahead of the truck in the ego lane
-  conf_min: 0.6
+  conf_min: 0.5                 # aligned with m2.lane_conf_min (no [0.5,0.6) dead zone)
   stale_s: 0.3
   fsm:
     n_to_unsafe: 2

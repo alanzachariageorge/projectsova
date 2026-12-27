@@ -57,8 +57,8 @@ from sova.pipeline.hud import (
     ACTION_QUIT,
     ACTION_STEP,
     DECISION_COLORS,
-    draw_fps_latency,
     draw_state_banner,
+    draw_text_panel,
     handle_hud_key,
 )
 from sova.timing import FpsMeter, StageTimers, TimingStats
@@ -442,16 +442,27 @@ def render_pipeline_hud(
         f"Frame: {rec.packet.frame_id} [{mode_txt}]  Road: {road_type}  Calib: {calib_txt}",
         f"Ego: {ego_txt}  Gap req/avail: {d_req_txt} / {d_av_txt}",
         f"M2: {rec.m2.backend} conf={rec.m2.lane_conf:.2f} age={rec.m2.age_frames} synth={rec.m2.synthetic}",
-        f"M4: conf={rec.m4.confidence:.2f} risk={rec.m4.risk:.2f} fsm={rec.m4.fsm_state}",
+        f"M4: raw={rec.m4.raw.value} final={rec.m4.final.value} conf={rec.m4.confidence:.2f} risk={rec.m4.risk:.2f}",
         f"M5: {rec.led}  link={link_label}  drops={m1_drops}  m2_reused={m2_reused}",
         "Keys: q=quit  space=pause  s=snapshot",
     ]
-    draw_fps_latency(
+    font_scale = 0.42 if w < 1000 else 0.52
+    draw_text_panel(
         canvas,
-        fps,
-        latency_ms=rec.e2e_ms,
-        stage_stats={k: stage_stats[k] for k in ("m1", "m2", "m3", "m4", "e2e") if k in stage_stats},
-        extra_lines=extra,
+        [
+            f"FPS: {fps:5.1f}  E2E: {rec.e2e_ms:5.1f} ms",
+            *[
+                f"{k}: {stage_stats[k].mean_ms:.1f}ms (p95 {stage_stats[k].p95_ms:.1f})"
+                for k in ("m1", "m2", "m3", "m4", "e2e")
+                if k in stage_stats and stage_stats[k].count > 0
+            ],
+            *extra,
+        ],
+        origin=(10, 10),
+        font_scale=font_scale,
+        padding=6 if w < 1000 else 10,
+        line_gap=4 if w < 1000 else 6,
+        title="SOVA",
     )
 
     top_reasons = ", ".join(rec.m4.reasons[:3]) if rec.m4.reasons else "NO_REASONS"

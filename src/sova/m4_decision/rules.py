@@ -312,11 +312,24 @@ def evaluate_rules(
     modules_ok = bool(m1_ok and m2_ok and m3.ok)
     calib_ok = bool(m3.calib_ok)
 
+    # Collect active UNKNOWN-lane vehicles whose distance could not be resolved
+    # (e.g. above a miscalibrated horizon). Never return CLEAR/SAFE when a
+    # detected vehicle cannot be localized safely (fixes video1_f656 truck bug).
+    has_unresolved_unknown_vehicle = False
+    for vs in m3.vehicles:
+        if (
+            vs.lane_role == LaneRole.UNKNOWN
+            and "track_lost" not in vs.flags
+            and _vehicle_distance(vs) is None
+        ):
+            has_unresolved_unknown_vehicle = True
+            break
+
     # Evaluate every oncoming-lane obstacle.
     oncoming_evals: list[OncomingEvaluation] = []
     confirmed_hazards: list[ReasonCode] = []
     unconfirmed_hazards: list[ReasonCode] = []
-    unresolved_obstacle = False
+    unresolved_obstacle = has_unresolved_unknown_vehicle
     min_ttc_s: float | None = None
 
     critical_d_req: float | None = None

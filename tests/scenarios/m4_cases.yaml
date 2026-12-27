@@ -69,7 +69,7 @@ cases:
 
   - name: exact_conf_min_boundary_passes
     ego_mps: 5.0
-    lane_conf: 0.60
+    lane_conf: 0.50
     expected: SAFE
     expected_reasons_include: [CLEAR]
 

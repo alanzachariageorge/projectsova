@@ -454,9 +454,37 @@ def test_randomized_safety_never_outputs_safe_on_invalid_or_hazard() -> None:
                     assert v.dist_m is not None
                     lead_close = max(0.0, -v.v_rel_mps) if v.v_rel_mps is not None else 0.0
                     assert v.dist_m >= cfg.m4.min_return_gap_m + lead_close * t_total
+                elif v.lane_role == LaneRole.UNKNOWN and "track_lost" not in v.flags:
+                    assert v.dist_m is not None
 
     # Ensure the generator actually reached SAFE cases so the invariants are non-vacuous.
     assert safe_count > 0
+
+
+def test_unknown_lane_above_horizon_blocks_false_green() -> None:
+    """Regression for video1 f=656: giant truck above horizon must never return SAFE."""
+    cfg = load_config(overrides=["m4.perception_range_m=250.0"])
+    m3 = _make_m3_from_case(
+        {
+            "ego_mps": 5.0,
+            "vehicles": [
+                {
+                    "track_id": 2,
+                    "lane_role": "UNKNOWN",
+                    "direction": "UNKNOWN",
+                    "dist_m": None,
+                    "v_rel_mps": None,
+                    "ttc_s": None,
+                    "ttc_valid": False,
+                    "est_conf": 0.0,
+                    "flags": ["above_horizon"],
+                }
+            ],
+        }
+    )
+    res = evaluate_rules(m3, cfg, lane_conf=0.80)
+    assert res.decision == Decision.UNCERTAIN
+    assert ReasonCode.UNRESOLVED_OBSTACLE.value in res.reason_codes
 
 
 def test_dynamic_return_gap_checks_slower_lead_vehicle() -> None:
